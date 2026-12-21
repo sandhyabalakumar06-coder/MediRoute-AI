@@ -1,0 +1,223 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                           String             @id @default(uuid())
+  name                         String
+  phone                        String             @unique
+  email                        String?
+  passwordHash                 String
+  role                         UserRole           @default(PATIENT)
+  createdAt                    DateTime           @default(now())
+  updatedAt                    DateTime           @updatedAt
+  hospitalId                   String?
+  aiConversations              AIConversation[]
+  emergencies                  EmergencyRequest[]
+  verifiedHospitalAvailability Hospital[]         @relation("HospitalAvailabilityVerifier")
+  notifications                Notification[]
+  pushSubscriptions            PushSubscription[]
+  hospital                     Hospital?          @relation(fields: [hospitalId], references: [id])
+}
+
+model Hospital {
+  id                       String                          @id @default(uuid())
+  name                     String
+  address                  String
+  city                     String
+  latitude                 Float
+  longitude                Float
+  emergencyCapable         Boolean                         @default(true)
+  createdAt                DateTime                        @default(now())
+  updatedAt                DateTime                        @updatedAt
+  availableBeds            Int                             @default(0)
+  availableIcuBeds         Int                             @default(0)
+  hasCardiology            Boolean                         @default(false)
+  hasEmergencyDepartment   Boolean                         @default(true)
+  hasNeurology             Boolean                         @default(false)
+  hasOrthopedics           Boolean                         @default(false)
+  hasTraumaCare            Boolean                         @default(false)
+  isActive                 Boolean                         @default(true)
+  totalBeds                Int                             @default(0)
+  totalIcuBeds             Int                             @default(0)
+  availabilityStatus       HospitalAvailabilityStatus      @default(PENDING)
+  availabilityVerifiedAt   DateTime?
+  availabilityVerifiedById String?
+  availabilityVerifiedBy   User?                           @relation("HospitalAvailabilityVerifier", fields: [availabilityVerifiedById], references: [id])
+  recommendationHistory    HospitalRecommendationHistory[]
+  hospitalResponses        HospitalResponse[]
+  staffMembers             User[]
+
+  @@index([availabilityStatus])
+  @@index([availabilityVerifiedAt])
+}
+
+model Ambulance {
+  id                String              @id @default(uuid())
+  vehicleNumber     String              @unique
+  driverName        String
+  phone             String
+  latitude          Float?
+  longitude         Float?
+  isAvailable       Boolean             @default(true)
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+  locationHistory   AmbulanceLocation[]
+  emergencyRequests EmergencyRequest[]
+}
+
+model EmergencyRequest {
+  id                    String                          @id @default(uuid())
+  patientId             String
+  symptoms              String?
+  severity              String?
+  latitude              Float
+  longitude             Float
+  status                EmergencyStatus                 @default(REQUESTED)
+  createdAt             DateTime                        @default(now())
+  updatedAt             DateTime                        @updatedAt
+  ambulanceId           String?
+  recommendedAction     String?
+  severityExplanation   String?
+  severityScore         Int?
+  locationHistory       AmbulanceLocation[]
+  ambulance             Ambulance?                      @relation(fields: [ambulanceId], references: [id])
+  patient               User                            @relation(fields: [patientId], references: [id])
+  recommendationHistory HospitalRecommendationHistory[]
+  hospitalResponses     HospitalResponse[]
+}
+
+model AmbulanceLocation {
+  id          String           @id @default(uuid())
+  emergencyId String
+  ambulanceId String
+  latitude    Float
+  longitude   Float
+  recordedAt  DateTime         @default(now())
+  ambulance   Ambulance        @relation(fields: [ambulanceId], references: [id], onDelete: Cascade)
+  emergency   EmergencyRequest @relation(fields: [emergencyId], references: [id], onDelete: Cascade)
+
+  @@index([emergencyId, recordedAt])
+  @@index([ambulanceId, recordedAt])
+}
+
+model HospitalResponse {
+  id          String                 @id @default(uuid())
+  emergencyId String
+  hospitalId  String
+  status      HospitalResponseStatus @default(PENDING)
+  message     String?
+  respondedAt DateTime?
+  createdAt   DateTime               @default(now())
+  updatedAt   DateTime               @updatedAt
+  emergency   EmergencyRequest       @relation(fields: [emergencyId], references: [id], onDelete: Cascade)
+  hospital    Hospital               @relation(fields: [hospitalId], references: [id], onDelete: Cascade)
+
+  @@unique([emergencyId, hospitalId])
+  @@index([emergencyId])
+  @@index([hospitalId])
+}
+
+model PushSubscription {
+  id        String   @id @default(uuid())
+  userId    String
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Notification {
+  id        String   @id @default(uuid())
+  userId    String
+  title     String
+  body      String
+  url       String   @default("/")
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead])
+  @@index([userId, createdAt])
+}
+
+model HospitalRecommendationHistory {
+  id                 String           @id @default(uuid())
+  emergencyId        String
+  hospitalId         String
+  rank               Int
+  score              Float
+  distanceKm         Float?
+  availableBeds      Int?
+  availableIcuBeds   Int?
+  availabilityStatus String
+  verifiedAt         DateTime?
+  createdAt          DateTime         @default(now())
+  emergency          EmergencyRequest @relation(fields: [emergencyId], references: [id], onDelete: Cascade)
+  hospital           Hospital         @relation(fields: [hospitalId], references: [id], onDelete: Cascade)
+
+  @@index([emergencyId, createdAt])
+  @@index([hospitalId, createdAt])
+}
+
+model AIConversation {
+  id        String          @id @default(uuid())
+  userId    String
+  title     String          @default("New Conversation")
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+  messages  AIChatMessage[]
+  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, updatedAt])
+}
+
+model AIChatMessage {
+  id             String         @id @default(uuid())
+  conversationId String
+  role           String
+  content        String
+  createdAt      DateTime       @default(now())
+  conversation   AIConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt])
+}
+
+enum UserRole {
+  PATIENT
+  FAMILY
+  AMBULANCE_DRIVER
+  HOSPITAL_STAFF
+  ADMIN
+}
+
+enum EmergencyStatus {
+  REQUESTED
+  ACCEPTED
+  AMBULANCE_ASSIGNED
+  PICKED_UP
+  COMPLETED
+  CANCELLED
+}
+
+enum HospitalResponseStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  CLOSED
+}
+
+enum HospitalAvailabilityStatus {
+  PENDING
+  VERIFIED
+  UNAVAILABLE
+}

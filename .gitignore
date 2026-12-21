@@ -1,0 +1,119 @@
+﻿# ==========================================
+# ENVIRONMENT VARIABLES AND SECRETS
+# ==========================================
+
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+
+# Private keys and certificates
+*.pem
+*.key
+*.p12
+*.pfx
+
+# ==========================================
+# DEPENDENCIES
+# ==========================================
+
+node_modules/
+**/node_modules/
+
+# ==========================================
+# NEXT.JS
+# ==========================================
+
+.next/
+**/.next/
+out/
+**/out/
+
+# ==========================================
+# BUILD OUTPUT
+# ==========================================
+
+dist/
+**/dist/
+build/
+**/build/
+
+# ==========================================
+# PYTHON
+# ==========================================
+
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# ==========================================
+# LOGS
+# ==========================================
+
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# ==========================================
+# TEST AND COVERAGE
+# ==========================================
+
+coverage/
+.nyc_output/
+
+# ==========================================
+# EDITORS AND OPERATING SYSTEM
+# ==========================================
+
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# ==========================================
+# DEPLOYMENT
+# ==========================================
+
+.vercel/
+.netlify/
+
+# ==========================================
+# TEMPORARY FILES
+# ==========================================
+
+*.tmp
+*.bak
+*.swp
+
+# GENERATED AI / DEVELOPER TOOL FILES
+**/.agents/
+**/.claude/
+**/.cursor/
+**/.devin/
+
+# PRISMA BACKUP SCHEMAS
+backend/prisma/schema-backup.prisma
+backend/prisma/schema.backup.prisma
+
+# LOCAL GIT BACKUP
+frontend-git-backup/
+
+# TEMPORARY DEBUG FILE
+frontend/admin-page-code.txt
+
+# TYPESCRIPT BUILD CACHE
+**/*.tsbuildinfo
+
+# LOCAL DATABASE / TEST UTILITY SCRIPTS
+backend/check-users.ts
+backend/checkLifeCare.ts
+backend/createHospitalStaff.ts
+backend/delete-staff.ts
+backend/reset-driver-password.ts
+backend/testExpiredAvailability.ts
+backend/update-staff.ts
