@@ -130,3 +130,8 @@ backend/check-ambulance-phones.ts
 # Local audit reports
 backend/audit-report.json
 backend/production-audit.json
+
+# Local database and admin utility scripts
+backend/checkHospitals.ts
+backend/seedDemoHospitals.ts
+backend/scripts/create-admin.ts

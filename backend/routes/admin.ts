@@ -29,7 +29,92 @@ router.use((req: Request, res: Response, next) => {
 
   next();
 });
+// ==========================================
+// REGISTER NEW AMBULANCE
+// ==========================================
 
+router.post("/ambulances", async (req: Request, res: Response) => {
+  try {
+    const { vehicleNumber, phone } = req.body;
+
+    if (
+      typeof vehicleNumber !== "string" ||
+      typeof phone !== "string" ||
+      !vehicleNumber.trim() ||
+      !phone.trim()
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Vehicle number and driver phone are required.",
+      });
+    }
+
+    const normalizedVehicleNumber = vehicleNumber.trim().toUpperCase();
+    const normalizedPhone = phone.trim();
+
+    const driver = await prisma.user.findFirst({
+      where: {
+        phone: normalizedPhone,
+        role: "AMBULANCE_DRIVER",
+        approvalStatus: "APPROVED",
+      },
+      select: {
+        id: true,
+        name: true,
+        phone: true,
+      },
+    });
+
+    if (!driver) {
+      return res.status(404).json({
+        success: false,
+        message: "No approved ambulance driver found with this phone number.",
+      });
+    }
+
+    const existingAmbulance = await prisma.ambulance.findUnique({
+      where: {
+        vehicleNumber: normalizedVehicleNumber,
+      },
+    });
+
+    if (existingAmbulance) {
+      return res.status(409).json({
+        success: false,
+        message: "This vehicle number is already registered.",
+      });
+    }
+
+    const ambulance = await prisma.ambulance.create({
+      data: {
+        vehicleNumber: normalizedVehicleNumber,
+        driverName: driver.name,
+        phone: driver.phone,
+        isAvailable: true,
+      },
+      select: {
+        id: true,
+        vehicleNumber: true,
+        driverName: true,
+        phone: true,
+        isAvailable: true,
+      },
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: "Ambulance registered successfully.",
+      ambulance,
+    });
+  } catch (error) {
+    console.error("Ambulance Registration Error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to register ambulance.",
+    });
+  }
+});
 // ==========================================
 // GET PENDING REGISTRATION REQUESTS
 // ==========================================

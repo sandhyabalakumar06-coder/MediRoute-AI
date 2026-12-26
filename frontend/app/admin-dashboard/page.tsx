@@ -119,7 +119,12 @@ const [registrationLoading, setRegistrationLoading] = useState(true);
 const [processingRequestId, setProcessingRequestId] = useState("");
 const [registrationMessage, setRegistrationMessage] = useState("");
 const [registrationError, setRegistrationError] = useState("");
-
+// Ambulance registration states
+const [vehicleNumber, setVehicleNumber] = useState("");
+const [driverPhone, setDriverPhone] = useState("");
+const [ambulanceSubmitting, setAmbulanceSubmitting] = useState(false);
+const [ambulanceMessage, setAmbulanceMessage] = useState("");
+const [ambulanceError, setAmbulanceError] = useState("");
 // Handle unauthorized access
 const handleUnauthorized = useCallback(() => {
 if (unauthorizedHandled.current) return;
@@ -315,7 +320,66 @@ try {
 }
 
 };
+// Register new ambulance
+const handleRegisterAmbulance = async (
+  event: React.FormEvent<HTMLFormElement>
+) => {
+  event.preventDefault();
 
+  setAmbulanceMessage("");
+  setAmbulanceError("");
+
+  const normalizedVehicle = vehicleNumber.trim().toUpperCase();
+  const normalizedPhone = driverPhone.trim();
+
+  if (!normalizedVehicle || !normalizedPhone) {
+    setAmbulanceError("Please enter vehicle number and driver phone.");
+    return;
+  }
+
+  setAmbulanceSubmitting(true);
+
+  try {
+    const token = localStorage.getItem("mediroute_token");
+
+    if (!token) {
+      handleUnauthorized();
+      return;
+    }
+
+    const response = await fetch(`${API_URL}/admin/ambulances`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        vehicleNumber: normalizedVehicle,
+        phone: normalizedPhone,
+      }),
+    });
+
+    const result = await response.json();
+
+    if (!response.ok || !result.success) {
+      throw new Error(result.message || "Unable to register ambulance.");
+    }
+
+    setAmbulanceMessage("Ambulance registered successfully!");
+    setVehicleNumber("");
+    setDriverPhone("");
+
+    await fetchDashboard();
+  } catch (err) {
+    setAmbulanceError(
+      err instanceof Error
+        ? err.message
+        : "Unable to register ambulance."
+    );
+  } finally {
+    setAmbulanceSubmitting(false);
+  }
+};
 // Automatic refresh
 useEffect(() => {
 fetchDashboard();
@@ -1156,7 +1220,69 @@ MediRoute AI
         )}
       </div>
     </section>
+    {/* REGISTER AMBULANCE */}
+<section className="mb-8">
+  <h3 className="text-lg font-bold text-gray-800 mb-4">
+    Register New Ambulance
+  </h3>
 
+  <form
+    onSubmit={handleRegisterAmbulance}
+    className="bg-white rounded-2xl shadow-sm p-6 space-y-4"
+  >
+    <div>
+      <label className="block text-sm font-semibold text-gray-700 mb-2">
+        Vehicle Number
+      </label>
+
+      <input
+        type="text"
+        value={vehicleNumber}
+        onChange={(e) => setVehicleNumber(e.target.value)}
+        placeholder="Example: TN 39 AB 1234"
+        required
+        maxLength={20}
+        className="w-full border border-gray-300 rounded-lg p-3 text-gray-800"
+      />
+    </div>
+
+    <div>
+      <label className="block text-sm font-semibold text-gray-700 mb-2">
+        Approved Driver Phone Number
+      </label>
+
+      <input
+        type="tel"
+        value={driverPhone}
+        onChange={(e) => setDriverPhone(e.target.value)}
+        placeholder="Enter registered driver phone"
+        required
+        maxLength={15}
+        className="w-full border border-gray-300 rounded-lg p-3 text-gray-800"
+      />
+    </div>
+
+    <button
+      type="submit"
+      disabled={ambulanceSubmitting}
+      className="bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 text-white font-semibold px-6 py-3 rounded-lg"
+    >
+      {ambulanceSubmitting ? "Registering..." : "Register Ambulance"}
+    </button>
+
+    {ambulanceMessage && (
+      <p className="text-sm text-green-700 font-medium">
+        {ambulanceMessage}
+      </p>
+    )}
+
+    {ambulanceError && (
+      <p className="text-sm text-red-600 font-medium">
+        {ambulanceError}
+      </p>
+    )}
+  </form>
+</section>
     {/* AMBULANCE MANAGEMENT */}
     <section className="mb-10">
       <h3 className="text-lg font-bold text-gray-800 mb-4">
