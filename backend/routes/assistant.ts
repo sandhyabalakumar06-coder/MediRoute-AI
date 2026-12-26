@@ -1,166 +1,172 @@
-import express, { Request, Response } from "express";
+import { Router, Request, Response } from "express";
 import OpenAI from "openai";
 import { PrismaClient } from "@prisma/client";
+import authMiddleware from "../middleware/authMiddleware";
+import { rateLimit } from "express-rate-limit";
 
-import authMiddleware, {
-  AuthenticatedRequest,
-} from "../middleware/authMiddleware";
-
-const router = express.Router();
-
+const router = Router();
 const prisma = new PrismaClient();
 
+const aiChatLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many AI chat requests. Please try again after 15 minutes.",
+  },
+});
+router.use(authMiddleware);
 const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
+  apiKey: process.env.OPENAI_API_KEY!,
 });
 
-const AI_INSTRUCTIONS = `
-You are MediRoute AI, a general health information assistant.
+interface AuthenticatedRequest extends Request {
+  user: {
+    userId: string;
+    role: string;
+  };
+}
 
-Rules:
-1. Provide simple, understandable health information.
-2. Never diagnose diseases or prescribe medicines.
-3. Never recommend changing medication or treatment.
-4. Do not claim to know a patient's medical condition.
-5. For serious or potentially life-threatening symptoms,
-   advise the user to call India's emergency number 112
-   or visit the nearest emergency department immediately.
-6. Do not delay emergency care by asking unnecessary questions.
-7. Explain that you are an AI assistant, not a doctor.
-8. Respond in the language used by the user.
-9. Be empathetic, clear and concise.
-10. Do not claim that you have contacted an ambulance or hospital.
-11. Do not replace professional medical advice.
-`;
-
-// Helper: Safely read Express 5 route parameter
-const getConversationId = (req: Request): string | null => {
+const getConversationId = (req: Request): string => {
   const value = req.params.conversationId;
-
-  if (Array.isArray(value)) {
-    return value[0] || null;
-  }
-
-  return typeof value === "string" ? value : null;
+  return Array.isArray(value) ? value[0] : value;
 };
 
-// ==========================================
-// 1. GET ALL CONVERSATIONS
-// ==========================================
+const AI_INSTRUCTIONS = `
+You are MediRoute AI Medical Assistant.
 
-router.get(
-  "/conversations",
-  authMiddleware,
-  async (req: Request, res: Response) => {
-    try {
-      const authReq = req as AuthenticatedRequest;
+Your role is to provide general health information and emergency guidance.
 
-      if (!authReq.user) {
-        return res.status(401).json({
-          success: false,
-          message: "Please login.",
-        });
-      }
+IMPORTANT SAFETY RULES:
 
-      const conversations = await prisma.aIConversation.findMany({
-        where: {
-          userId: authReq.user.userId,
-        },
-        orderBy: {
-          updatedAt: "desc",
-        },
-        include: {
-          messages: {
-            orderBy: {
-              createdAt: "desc",
-            },
-            take: 1,
+1. Do not diagnose diseases.
+2. Do not prescribe medicines.
+3. Do not recommend specific medication dosages.
+4. Do not replace doctors or medical professionals.
+5. Do not claim that your response is a confirmed medical diagnosis.
+6. For severe symptoms such as chest pain, difficulty breathing,
+   unconsciousness, severe bleeding, or suspected stroke,
+   advise the user to seek immediate emergency medical assistance.
+7. In India, the emergency number is 112.
+8. Encourage users to consult qualified healthcare professionals.
+9. Do not provide misleading or unverified medical information.
+10. Clearly explain when symptoms may require urgent medical attention.
+
+You can communicate in English, Tamil, and Tanglish.
+
+Always be polite, clear, and easy to understand.
+
+This is a rule-based decision-support prototype.
+Your responses are for general information only.
+`;
+
+/* =====================================================
+   1. GET ALL CONVERSATIONS
+   GET /api/assistant/conversations
+===================================================== */
+
+router.get("/conversations", async (req: Request, res: Response) => {
+  try {
+    const authReq = req as AuthenticatedRequest;
+
+    const conversations = await prisma.aIConversation.findMany({
+      where: {
+        userId: authReq.user.userId,
+      },
+      orderBy: {
+        updatedAt: "desc",
+      },
+      select: {
+        id: true,
+        title: true,
+        updatedAt: true,
+        messages: {
+          select: {
+            id: true,
+            role: true,
+            content: true,
+            createdAt: true,
           },
+          orderBy: {
+            createdAt: "desc",
+          },
+          take: 1,
         },
-      });
+      },
+    });
 
-      return res.status(200).json({
-        success: true,
-        total: conversations.length,
-        conversations,
-      });
-    } catch (error) {
-      console.error("Fetch Conversations Error:", error);
+    return res.status(200).json({
+      success: true,
+      total: conversations.length,
+      conversations,
+    });
+  } catch (error) {
+    console.error("GET CONVERSATIONS ERROR:", error);
 
-      return res.status(500).json({
-        success: false,
-        message: "Unable to fetch conversations.",
-      });
-    }
+    return res.status(500).json({
+      success: false,
+      message: "Unable to load conversations.",
+    });
   }
-);
+});
 
-// ==========================================
-// 2. CREATE NEW CONVERSATION
-// ==========================================
+/* =====================================================
+   2. CREATE NEW CONVERSATION
+   POST /api/assistant/conversations
+===================================================== */
 
-router.post(
-  "/conversations",
-  authMiddleware,
-  async (req: Request, res: Response) => {
-    try {
-      const authReq = req as AuthenticatedRequest;
+router.post("/conversations", async (req: Request, res: Response) => {
+  try {
+    const authReq = req as AuthenticatedRequest;
+    const body = req.body;
 
-      if (!authReq.user) {
-        return res.status(401).json({
-          success: false,
-          message: "Please login.",
-        });
-      }
+    const title =
+      typeof body?.title === "string"
+        ? body.title.trim().slice(0, 100)
+        : "New Conversation";
 
-      const title =
-        typeof req.body?.title === "string"
-          ? req.body.title.trim().slice(0, 100)
-          : "New Conversation";
+    const conversation = await prisma.aIConversation.create({
+      data: {
+        userId: authReq.user.userId,
+        title: title || "New Conversation",
+      },
+      select: {
+        id: true,
+        title: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+    });
 
-      const conversation = await prisma.aIConversation.create({
-        data: {
-          userId: authReq.user.userId,
-          title: title || "New Conversation",
-        },
-      });
+    return res.status(201).json({
+      success: true,
+      conversation,
+    });
+  } catch (error) {
+    console.error("CREATE CONVERSATION ERROR:", error);
 
-      return res.status(201).json({
-        success: true,
-        message: "New conversation created.",
-        conversation,
-      });
-    } catch (error) {
-      console.error("Create Conversation Error:", error);
-
-      return res.status(500).json({
-        success: false,
-        message: "Unable to create conversation.",
-      });
-    }
+    return res.status(500).json({
+      success: false,
+      message: "Unable to create conversation.",
+    });
   }
-);
+});
 
-// ==========================================
-// 3. GET SINGLE CONVERSATION
-// ==========================================
+/* =====================================================
+   3. GET SINGLE CONVERSATION
+   GET /api/assistant/conversations/:conversationId
+===================================================== */
 
 router.get(
   "/conversations/:conversationId",
-  authMiddleware,
   async (req: Request, res: Response) => {
     try {
       const authReq = req as AuthenticatedRequest;
       const conversationId = getConversationId(req);
 
-      if (!authReq.user) {
-        return res.status(401).json({
-          success: false,
-          message: "Please login.",
-        });
-      }
-
-      if (!conversationId) {
+      if (!conversationId || typeof conversationId !== "string") {
         return res.status(400).json({
           success: false,
           message: "Invalid conversation ID.",
@@ -172,8 +178,18 @@ router.get(
           id: conversationId,
           userId: authReq.user.userId,
         },
-        include: {
+        select: {
+          id: true,
+          title: true,
+          createdAt: true,
+          updatedAt: true,
           messages: {
+            select: {
+              id: true,
+              role: true,
+              content: true,
+              createdAt: true,
+            },
             orderBy: {
               createdAt: "asc",
             },
@@ -193,7 +209,7 @@ router.get(
         conversation,
       });
     } catch (error) {
-      console.error("Fetch Conversation Error:", error);
+      console.error("GET CONVERSATION ERROR:", error);
 
       return res.status(500).json({
         success: false,
@@ -203,26 +219,19 @@ router.get(
   }
 );
 
-// ==========================================
-// 4. DELETE CONVERSATION
-// ==========================================
+/* =====================================================
+   4. DELETE CONVERSATION
+   DELETE /api/assistant/conversations/:conversationId
+===================================================== */
 
 router.delete(
   "/conversations/:conversationId",
-  authMiddleware,
   async (req: Request, res: Response) => {
     try {
       const authReq = req as AuthenticatedRequest;
       const conversationId = getConversationId(req);
 
-      if (!authReq.user) {
-        return res.status(401).json({
-          success: false,
-          message: "Please login.",
-        });
-      }
-
-      if (!conversationId) {
+      if (!conversationId || typeof conversationId !== "string") {
         return res.status(400).json({
           success: false,
           message: "Invalid conversation ID.",
@@ -248,7 +257,7 @@ router.delete(
         message: "Conversation deleted successfully.",
       });
     } catch (error) {
-      console.error("Delete Conversation Error:", error);
+      console.error("DELETE CONVERSATION ERROR:", error);
 
       return res.status(500).json({
         success: false,
@@ -258,42 +267,42 @@ router.delete(
   }
 );
 
-// ==========================================
-// 5. AI CHAT WITH DATABASE HISTORY
-// ==========================================
+/* =====================================================
+   5. AI CHAT
+   POST /api/assistant/chat
+===================================================== */
 
-router.post(
-  "/chat",
-  authMiddleware,
-  async (req: Request, res: Response) => {
-    try {
-      const authReq = req as AuthenticatedRequest;
+router.post("/chat", aiChatLimiter, async (req: Request, res: Response) => {
+  try {
+    const authReq = req as AuthenticatedRequest;
+    const body = req.body;
 
-      if (!authReq.user) {
-        return res.status(401).json({
-          success: false,
-          message: "Please login to use AI Assistant.",
-        });
-      }
+    if (
+      !body ||
+      typeof body.message !== "string" ||
+      !body.message.trim()
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Message is required.",
+      });
+    }
 
-      const message = req.body?.message;
-      const conversationId = req.body?.conversationId;
+    const message = body.message.trim();
 
+    if (message.length > 2000) {
+      return res.status(400).json({
+        success: false,
+        message: "Message must not exceed 2000 characters.",
+      });
+    }
+
+    let conversationId: string | undefined;
+
+    if (body.conversationId !== undefined) {
       if (
-        typeof message !== "string" ||
-        !message.trim() ||
-        message.length > 2000
-      ) {
-        return res.status(400).json({
-          success: false,
-          message: "Enter a valid message (maximum 2000 characters).",
-        });
-      }
-
-      if (
-        conversationId !== undefined &&
-        (typeof conversationId !== "string" ||
-          !conversationId.trim())
+        typeof body.conversationId !== "string" ||
+        !body.conversationId.trim()
       ) {
         return res.status(400).json({
           success: false,
@@ -301,126 +310,129 @@ router.post(
         });
       }
 
-      if (!process.env.OPENAI_API_KEY) {
-        return res.status(500).json({
+      const validatedConversationId = body.conversationId.trim();
+
+      if (validatedConversationId.length > 100) {
+        return res.status(400).json({
           success: false,
-          message: "AI Assistant configuration is missing.",
+          message: "Invalid conversation ID.",
         });
       }
 
-      let conversation;
-
-      // Find existing conversation
-      if (conversationId) {
-        conversation = await prisma.aIConversation.findFirst({
-          where: {
-            id: conversationId,
-            userId: authReq.user.userId,
-          },
-        });
-
-        if (!conversation) {
-          return res.status(404).json({
-            success: false,
-            message: "Conversation not found.",
-          });
-        }
-      } else {
-        // Automatically create a new conversation
-        conversation = await prisma.aIConversation.create({
-          data: {
-            userId: authReq.user.userId,
-            title: message.trim().slice(0, 60),
-          },
-        });
-      }
-
-      // Fetch previous 20 messages
-      const previousMessages = await prisma.aIChatMessage.findMany({
-        where: {
-          conversationId: conversation.id,
-        },
-        orderBy: {
-          createdAt: "desc",
-        },
-        take: 20,
-      });
-
-      // Reverse to chronological order
-      previousMessages.reverse();
-
-      const conversationContext = previousMessages
-        .map((item) => {
-          const speaker =
-            item.role === "assistant" ? "MediRoute AI" : "User";
-
-          return `${speaker}: ${item.content}`;
-        })
-        .join("\n\n");
-
-      // Save user message
-      await prisma.aIChatMessage.create({
-        data: {
-          conversationId: conversation.id,
-          role: "user",
-          content: message.trim(),
-        },
-      });
-
-      // Generate AI response
-      const response = await openai.responses.create({
-        model: "gpt-6-luna",
-        instructions: AI_INSTRUCTIONS,
-        input: `
-Previous conversation:
-${conversationContext || "This is the beginning of the conversation."}
-
-User: ${message.trim()}
-
-MediRoute AI:
-`,
-      });
-
-      const aiReply = response.output_text;
-
-      if (!aiReply) {
-        throw new Error("AI returned an empty response.");
-      }
-
-      // Save AI response
-      await prisma.aIChatMessage.create({
-        data: {
-          conversationId: conversation.id,
-          role: "assistant",
-          content: aiReply,
-        },
-      });
-
-      // Update conversation timestamp
-      await prisma.aIConversation.update({
-        where: {
-          id: conversation.id,
-        },
-        data: {
-          updatedAt: new Date(),
-        },
-      });
-
-      return res.status(200).json({
-        success: true,
-        conversationId: conversation.id,
-        reply: aiReply,
-      });
-    } catch (error) {
-      console.error("AI Assistant Error:", error);
-
-      return res.status(500).json({
-        success: false,
-        message:
-          "AI Assistant is temporarily unavailable. Please try again.",
-      });
+      conversationId = validatedConversationId;
     }
+
+    let conversation;
+
+    if (conversationId) {
+      conversation = await prisma.aIConversation.findFirst({
+        where: {
+          id: conversationId,
+          userId: authReq.user.userId,
+        },
+        select: {
+          id: true,
+        },
+      });
+
+      if (!conversation) {
+        return res.status(404).json({
+          success: false,
+          message: "Conversation not found.",
+        });
+      }
+    } else {
+      conversation = await prisma.aIConversation.create({
+        data: {
+          userId: authReq.user.userId,
+          title: message.slice(0, 60),
+        },
+        select: {
+          id: true,
+        },
+      });
+
+      conversationId = conversation.id;
+    }
+
+    const previousMessages = await prisma.aIChatMessage.findMany({
+      where: {
+        conversationId: conversationId!,
+      },
+      orderBy: {
+        createdAt: "desc",
+      },
+      take: 20,
+      select: {
+        role: true,
+        content: true,
+      },
+    });
+
+    const chatHistory = previousMessages.reverse();
+
+    await prisma.aIChatMessage.create({
+      data: {
+        conversationId: conversationId!,
+        role: "user",
+        content: message,
+      },
+    });
+
+    const input = [
+      ...chatHistory.map((item) => ({
+        role: item.role as "user" | "assistant",
+        content: item.content,
+      })),
+      {
+        role: "user" as const,
+        content: message,
+      },
+    ];
+
+    const aiResponse = await openai.responses.create({
+      model: "gpt-6-luna",
+      instructions: AI_INSTRUCTIONS,
+      input,
+    });
+
+    const reply =
+      aiResponse.output_text?.trim() ||
+      "Sorry, I could not generate a response. Please try again.";
+
+    await prisma.aIChatMessage.create({
+      data: {
+        conversationId: conversationId!,
+        role: "assistant",
+        content: reply,
+      },
+    });
+
+    await prisma.aIConversation.updateMany({
+      where: {
+        id: conversationId!,
+        userId: authReq.user.userId,
+      },
+      data: {
+        updatedAt: new Date(),
+      },
+    });
+
+    return res.status(200).json({
+      success: true,
+      conversationId,
+      reply,
+    });
+  } catch (error) {
+    console.error("AI CHAT ERROR:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to process your message. Please try again.",
+    });
   }
-);
+});
 
 export default router;
+
+

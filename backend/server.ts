@@ -91,28 +91,6 @@ app.get("/api/health", (req, res) => {
 });
 
 // ======================================================
-// DATABASE TEST
-// ======================================================
-
-app.get("/api/db-test", async (req, res) => {
-  try {
-    await prisma.$connect();
-
-    res.status(200).json({
-      success: true,
-      message: "PostgreSQL connected successfully",
-    });
-  } catch (error) {
-    console.error("Database Connection Error:", error);
-
-    res.status(500).json({
-      success: false,
-      message: "Database connection failed",
-    });
-  }
-});
-
-// ======================================================
 // AUTHENTICATION API
 // ======================================================
 
@@ -207,7 +185,7 @@ app.use((req, res) => {
 
 app.use(
   (
-    error: Error,
+    error: Error & { status?: number; type?: string },
     req: express.Request,
     res: express.Response,
     next: express.NextFunction
@@ -216,6 +194,7 @@ app.use(
       return next(error);
     }
 
+    // Handle CORS errors.
     if (error.message === "CORS: Origin not allowed") {
       return res.status(403).json({
         success: false,
@@ -223,6 +202,29 @@ app.use(
       });
     }
 
+    // Handle malformed JSON request bodies.
+    if (
+      error instanceof SyntaxError &&
+      error.status === 400 &&
+      error.type === "entity.parse.failed"
+    ) {
+      console.error("Invalid JSON request body:", error.message);
+
+      return res.status(400).json({
+        success: false,
+        message: "Invalid JSON request body",
+      });
+    }
+
+    // Handle oversized request bodies.
+    if (error.type === "entity.too.large") {
+      return res.status(413).json({
+        success: false,
+        message: "Request body is too large",
+      });
+    }
+
+    // Log unexpected server errors.
     console.error("Server Error:", error.message);
 
     return res.status(500).json({
@@ -273,7 +275,9 @@ const shutdown = async () => {
 
   server.close(async () => {
     await prisma.$disconnect();
+
     console.log("Database disconnected.");
+
     process.exit(0);
   });
 };

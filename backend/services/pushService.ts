@@ -1,5 +1,6 @@
 import webpush = require("web-push");
 import prisma from "../prisma";
+import { isTrustedPushEndpoint } from "../utils/pushEndpoint";
 
 const publicKey = process.env.VAPID_PUBLIC_KEY;
 const privateKey = process.env.VAPID_PRIVATE_KEY;
@@ -20,10 +21,12 @@ interface PushPayload {
   url?: string;
 }
 
+const PUSH_TIMEOUT_MS = 10_000;
+
 export async function sendPushToUser(
   userId: string,
   payload: PushPayload
-) {
+): Promise<void> {
   const subscriptions = await prisma.pushSubscription.findMany({
     where: { userId },
   });
@@ -34,6 +37,16 @@ export async function sendPushToUser(
   }
 
   for (const subscription of subscriptions) {
+    // Validate endpoint before making an outbound request.
+    if (!isTrustedPushEndpoint(subscription.endpoint)) {
+      console.error(
+        "Rejected untrusted push endpoint:",
+        subscription.id
+      );
+
+      continue;
+    }
+
     try {
       await webpush.sendNotification(
         {
@@ -43,20 +56,43 @@ export async function sendPushToUser(
             auth: subscription.auth,
           },
         },
-        JSON.stringify(payload)
+        JSON.stringify(payload),
+        {
+          timeout: PUSH_TIMEOUT_MS,
+        }
       );
 
-      console.log("Push notification sent:", subscription.id);
-    } catch (error: any) {
+      console.log(
+        "Push notification sent:",
+        subscription.id
+      );
+    } catch (error: unknown) {
+      const pushError = error as {
+        statusCode?: number;
+        message?: string;
+      };
+
       console.error(
         "Push notification failed:",
-        error.statusCode || error.message
+        pushError.statusCode || pushError.message || "Unknown error"
       );
 
-      if (error.statusCode === 404 || error.statusCode === 410) {
+      // Remove expired subscriptions.
+      if (
+        pushError.statusCode === 404 ||
+        pushError.statusCode === 410
+      ) {
         await prisma.pushSubscription.deleteMany({
-          where: { id: subscription.id },
+          where: {
+            id: subscription.id,
+            userId,
+          },
         });
+
+        console.log(
+          "Expired push subscription removed:",
+          subscription.id
+        );
       }
     }
   }

@@ -1,4 +1,4 @@
-import express, { Request, Response } from "express";
+﻿import express, { Request, Response } from "express";
 import prisma from "../prisma";
 import authMiddleware from "../middleware/authMiddleware";
 
@@ -62,13 +62,20 @@ router.get(
         });
       }
 
+      if (!["PATIENT", "FAMILY", "ADMIN"].includes(role ?? "")) {
+        return res.status(403).json({
+          success: false,
+          message: "You are not allowed to access ambulance matching",
+        });
+      }
+
       // FIX: Normalize emergencyId
       const emergencyId = getRouteParam(req.params.emergencyId);
 
-      if (!emergencyId) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(emergencyId)) {
         return res.status(400).json({
           success: false,
-          message: "Valid emergency ID is required",
+          message: "Invalid emergency ID format",
         });
       }
 
@@ -83,6 +90,20 @@ router.get(
         return res.status(404).json({
           success: false,
           message: "Emergency request not found",
+        });
+      }
+
+      if (
+        !Number.isFinite(emergency.latitude) ||
+        !Number.isFinite(emergency.longitude) ||
+        emergency.latitude < -90 ||
+        emergency.latitude > 90 ||
+        emergency.longitude < -180 ||
+        emergency.longitude > 180
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Emergency GPS coordinates are invalid",
         });
       }
 
@@ -105,21 +126,31 @@ router.get(
         },
       });
 
-      if (ambulances.length === 0) {
+      const validAmbulances = ambulances.filter((ambulance) => {
+        const latitude = ambulance.latitude;
+        const longitude = ambulance.longitude;
+
+        return (
+          latitude !== null &&
+          longitude !== null &&
+          Number.isFinite(latitude) &&
+          Number.isFinite(longitude) &&
+          latitude >= -90 &&
+          latitude <= 90 &&
+          longitude >= -180 &&
+          longitude <= 180
+        );
+      });
+
+      if (validAmbulances.length === 0) {
         return res.status(404).json({
           success: false,
           message: "No available ambulances with GPS coordinates found",
         });
       }
 
-      const rankedAmbulances = ambulances
+      const rankedAmbulances = validAmbulances
         .map((ambulance) => ({
-          id: ambulance.id,
-          vehicleNumber: ambulance.vehicleNumber,
-          driverName: ambulance.driverName.trim(),
-          latitude: ambulance.latitude,
-          longitude: ambulance.longitude,
-
           distanceKm: calculateDistance(
             emergency.latitude,
             emergency.longitude,
@@ -138,16 +169,13 @@ router.get(
 
         recommendations: rankedAmbulances.map(
           (ambulance, index) => ({
-            ...ambulance,
             rank: index + 1,
-            distanceKm: Number(
-              ambulance.distanceKm.toFixed(2)
-            ),
+            distanceKm: Number(ambulance.distanceKm.toFixed(2)),
           })
         ),
 
         recommendedAmbulance: {
-          ...rankedAmbulances[0],
+          rank: 1,
           distanceKm: Number(
             rankedAmbulances[0].distanceKm.toFixed(2)
           ),

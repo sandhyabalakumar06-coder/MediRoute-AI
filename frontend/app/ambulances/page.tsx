@@ -1,233 +1,247 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import Link from "next/link";
 import API_URL from "../lib/api";
 
-
-interface Ambulance {
-id: string;
-vehicleNumber: string;
-driverName: string;
-latitude: number | null;
-longitude: number | null;
-isAvailable: boolean;
+interface AmbulanceStatistics {
+  total: number;
+  available: number;
+  assigned: number;
 }
 
 export default function AmbulanceDashboard() {
-const [ambulances, setAmbulances] = useState<Ambulance[]>([]);
-const [loading, setLoading] = useState(true);
-const [error, setError] = useState("");
+    const router = useRouter();
 
-const fetchAmbulances = useCallback(async () => {
-try {
-setError("");
+  const unauthorizedHandled = useRef(false);
 
-  const response = await fetch(
-    `${API_URL}/ambulance/available`,
-    { cache: "no-store" }
-  );
+  const handleUnauthorized = useCallback(() => {
+    if (unauthorizedHandled.current) return;
 
-  if (!response.ok) {
-    throw new Error("Unable to fetch ambulance details");
-  }
+    unauthorizedHandled.current = true;
 
-  const data = await response.json();
+    localStorage.removeItem("mediroute_token");
+    localStorage.removeItem("mediroute_user");
 
-  if (!data.success) {
-    throw new Error(data.message || "Something went wrong");
-  }
+    router.replace("/login");
+  }, [router]);
+  const [statistics, setStatistics] =
+    useState<AmbulanceStatistics | null>(null);
 
-  setAmbulances(data.ambulances ?? []);
-} catch (err) {
-  setError(
-    err instanceof Error ? err.message : "Backend connection failed"
-  );
-} finally {
-  setLoading(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  const fetchAmbulances = useCallback(async () => {
+    try {
+      setError("");
+
+      const token = localStorage.getItem("mediroute_token");
+
+      if (!token) {
+  handleUnauthorized();
+  return;
 }
 
-}, []);
+      const response = await fetch(
+        `${API_URL}/ambulance/available`,
+        {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+          cache: "no-store",
+        }
+      );
 
-useEffect(() => {
-fetchAmbulances();
+      if (response.status === 401) {
+  handleUnauthorized();
+  return;
+}
+      const data = await response.json();
 
-const interval = setInterval(fetchAmbulances, 15000);
+      if (!response.ok || !data.success) {
+        throw new Error(
+          data.message || "Unable to fetch ambulance availability"
+        );
+      }
 
-return () => clearInterval(interval);
+      setStatistics(data.statistics);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Backend connection failed"
+      );
+    } finally {
+      setLoading(false);
+    }
+    }, [handleUnauthorized]);
 
-}, [fetchAmbulances]);
+  useEffect(() => {
+    fetchAmbulances();
 
-const availableCount = ambulances.filter(
-(item) => item.isAvailable
-).length;
+    const interval = setInterval(fetchAmbulances, 15000);
 
-const assignedCount = ambulances.length - availableCount;
+    return () => clearInterval(interval);
+  }, [fetchAmbulances]);
 
-return (
-<main className="min-h-screen bg-slate-950 px-5 py-8 text-white">
-<div className="mx-auto max-w-7xl">
-<header className="mb-8 flex flex-wrap items-center justify-between gap-4">
-<div>
-<h1 className="text-3xl font-bold text-cyan-400">
-MediRoute AI
-</h1>
-<p className="mt-2 text-slate-400">
-Ambulance Management Dashboard
-</p>
-</div>
+  return (
+    <main className="min-h-screen bg-slate-950 px-5 py-8 text-white">
+      <div className="mx-auto max-w-7xl">
 
-      <div className="flex gap-3">
-        <button
-          onClick={() => {
-            setLoading(true);
-            fetchAmbulances();
-          }}
-          disabled={loading}
-          className="rounded-lg bg-cyan-600 px-5 py-3 font-semibold hover:bg-cyan-500 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {loading ? "Refreshing..." : "Refresh"}
-        </button>
+        {/* Header */}
+        <header className="mb-8 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h1 className="text-3xl font-bold text-cyan-400">
+              MediRoute AI
+            </h1>
 
-        <Link
-          href="/dashboard"
-          className="rounded-lg border border-slate-600 px-5 py-3"
-        >
-          Dashboard
-        </Link>
-      </div>
-    </header>
+            <p className="mt-2 text-slate-400">
+              Ambulance Availability Dashboard
+            </p>
+          </div>
 
-    {/* Statistics */}
-    <section className="mb-8 grid gap-5 sm:grid-cols-3">
-      <div className="rounded-xl border border-slate-700 bg-slate-900 p-6">
-        <p className="text-slate-400">Total Ambulances</p>
-        <h2 className="mt-3 text-4xl font-bold">
-          {loading ? "..." : ambulances.length}
-        </h2>
-      </div>
-
-      <div className="rounded-xl border border-green-800 bg-slate-900 p-6">
-        <p className="text-green-400">Available Ambulances</p>
-        <h2 className="mt-3 text-4xl font-bold text-green-400">
-          {loading ? "..." : availableCount}
-        </h2>
-      </div>
-
-      <div className="rounded-xl border border-orange-800 bg-slate-900 p-6">
-        <p className="text-orange-400">Assigned Ambulances</p>
-        <h2 className="mt-3 text-4xl font-bold text-orange-400">
-          {loading ? "..." : assignedCount}
-        </h2>
-      </div>
-    </section>
-
-    {/* Ambulance Cards */}
-    <section className="rounded-xl border border-slate-700 bg-slate-900 p-6">
-      <h2 className="mb-6 text-xl font-bold">
-        Ambulance Fleet
-      </h2>
-
-      {loading && (
-        <p className="py-8 text-center text-cyan-400">
-          Loading ambulances...
-        </p>
-      )}
-
-      {error && (
-        <div className="rounded-lg bg-red-950 p-4 text-red-300">
-          <p>{error}</p>
-          <button
-            onClick={() => {
-              setLoading(true);
-              fetchAmbulances();
-            }}
-            className="mt-3 rounded-lg bg-red-800 px-4 py-2 text-sm font-semibold hover:bg-red-700"
-          >
-            Try Again
-          </button>
-        </div>
-      )}
-
-      {!loading && !error && ambulances.length === 0 && (
-        <p className="py-8 text-center text-slate-400">
-          No ambulances found.
-        </p>
-      )}
-
-      {!loading && !error && ambulances.length > 0 && (
-        <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
-          {ambulances.map((ambulance) => (
-            <div
-              key={ambulance.id}
-              className="rounded-xl border border-slate-700 bg-slate-800 p-5"
+          <div className="flex gap-3">
+            <button
+              onClick={() => {
+                setLoading(true);
+                fetchAmbulances();
+              }}
+              disabled={loading}
+              className="rounded-lg bg-cyan-600 px-5 py-3 font-semibold hover:bg-cyan-500 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <div className="mb-4 flex items-center justify-between">
-                <span className="text-3xl" aria-hidden="true">
-                  🚑
-                </span>
+              {loading ? "Refreshing..." : "Refresh"}
+            </button>
 
-                <span
-                  className={`rounded-full px-3 py-1 text-xs font-bold ${
-                    ambulance.isAvailable
-                      ? "bg-green-950 text-green-400"
-                      : "bg-orange-950 text-orange-400"
-                  }`}
-                >
-                  {ambulance.isAvailable ? "AVAILABLE" : "ASSIGNED"}
-                </span>
+            <Link
+              href="/dashboard"
+              className="rounded-lg border border-slate-600 px-5 py-3 hover:bg-slate-800"
+            >
+              Dashboard
+            </Link>
+          </div>
+        </header>
+
+        {/* Statistics */}
+        <section className="mb-8 grid gap-5 sm:grid-cols-3">
+
+          <div className="rounded-xl border border-slate-700 bg-slate-900 p-6">
+            <p className="text-slate-400">
+              Total Ambulances
+            </p>
+
+            <h2 className="mt-3 text-4xl font-bold">
+              {loading ? "..." : statistics?.total ?? 0}
+            </h2>
+          </div>
+
+          <div className="rounded-xl border border-green-800 bg-slate-900 p-6">
+            <p className="text-green-400">
+              Available Ambulances
+            </p>
+
+            <h2 className="mt-3 text-4xl font-bold text-green-400">
+              {loading ? "..." : statistics?.available ?? 0}
+            </h2>
+          </div>
+
+          <div className="rounded-xl border border-orange-800 bg-slate-900 p-6">
+            <p className="text-orange-400">
+              Assigned Ambulances
+            </p>
+
+            <h2 className="mt-3 text-4xl font-bold text-orange-400">
+              {loading ? "..." : statistics?.assigned ?? 0}
+            </h2>
+          </div>
+
+        </section>
+
+        {/* Availability Information */}
+        <section className="rounded-xl border border-slate-700 bg-slate-900 p-6">
+
+          <h2 className="mb-4 text-xl font-bold">
+            Ambulance Availability
+          </h2>
+
+          {loading && (
+            <p className="py-8 text-center text-cyan-400">
+              Loading ambulance availability...
+            </p>
+          )}
+
+          {error && (
+            <div className="rounded-lg bg-red-950 p-4 text-red-300">
+              <p>{error}</p>
+
+              <button
+                onClick={() => {
+                  setLoading(true);
+                  fetchAmbulances();
+                }}
+                className="mt-3 rounded-lg bg-red-800 px-4 py-2 text-sm font-semibold hover:bg-red-700"
+              >
+                Try Again
+              </button>
+            </div>
+          )}
+
+          {!loading && !error && statistics && (
+            <div className="space-y-5">
+
+              <div className="rounded-lg border border-green-800 bg-green-950/30 p-5">
+                <h3 className="text-lg font-semibold text-green-400">
+                  Availability Overview
+                </h3>
+
+                <p className="mt-2 text-sm leading-6 text-slate-300">
+                  Currently, {statistics.available} out of{" "}
+                  {statistics.total} ambulances are marked as
+                  available in the system.
+                </p>
               </div>
 
-              <h3 className="text-lg font-bold">
-                {ambulance.vehicleNumber}
-              </h3>
+              <div className="rounded-lg border border-slate-700 bg-slate-800 p-5">
+                <h3 className="font-semibold text-cyan-400">
+                  Privacy Protection
+                </h3>
 
-              <p className="mt-2 text-sm text-slate-300">
-                Driver: {ambulance.driverName?.trim() || "Not assigned"}
-              </p>
+                <p className="mt-2 text-sm leading-6 text-slate-300">
+                  Driver names, vehicle registration numbers and
+                  exact ambulance GPS locations are protected.
+                  Only general availability statistics are displayed.
+                </p>
+              </div>
 
-              <div className="mt-4 rounded-lg bg-slate-900 p-3">
-                <p className="text-xs text-slate-400">
-                  GPS Coordinates
+              <div className="rounded-lg border border-slate-700 bg-slate-800 p-5">
+                <h3 className="font-semibold text-white">
+                  Need Emergency Assistance?
+                </h3>
+
+                <p className="mt-2 text-sm text-slate-300">
+                  Use the Emergency SOS feature from your dashboard
+                  to submit an emergency request through MediRoute.
                 </p>
 
-                {ambulance.latitude !== null &&
-                ambulance.longitude !== null ? (
-                  <>
-                    <p className="mt-2 text-sm">
-                      Latitude: {ambulance.latitude}
-                    </p>
-                    <p className="text-sm">
-                      Longitude: {ambulance.longitude}
-                    </p>
-
-                    <a
-                      href={`https://www.google.com/maps?q=${ambulance.latitude},${ambulance.longitude}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="mt-3 inline-block text-sm text-cyan-400 underline"
-                    >
-                      View on Map ↗
-                    </a>
-                  </>
-                ) : (
-                  <p className="mt-2 text-yellow-400">
-                    Location unavailable
-                  </p>
-                )}
+                <Link
+                  href="/emergency"
+                  className="mt-4 inline-block rounded-lg bg-red-600 px-5 py-3 font-semibold text-white hover:bg-red-500"
+                >
+                  Emergency SOS
+                </Link>
               </div>
+
             </div>
-          ))}
-        </div>
-      )}
-    </section>
+          )}
+        </section>
 
-    <p className="mt-6 text-center text-xs text-slate-500">
-      Prototype dashboard • Simulated GPS locations • Refreshes every
-      15 seconds
-    </p>
-  </div>
-</main>
+        <p className="mt-6 text-center text-xs text-slate-500">
+          Prototype availability information • Refreshes every
+          15 seconds • Not a guarantee of real-time ambulance dispatch
+        </p>
 
-);
+      </div>
+    </main>
+  );
 }

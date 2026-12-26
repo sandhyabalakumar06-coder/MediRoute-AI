@@ -117,3 +117,16 @@ backend/delete-staff.ts
 backend/reset-driver-password.ts
 backend/testExpiredAvailability.ts
 backend/update-staff.ts
+
+# Local security review files
+backend/routes/*.backup
+backend/check-ambulance-phones.ts
+
+# Temporary source backups
+*.backup
+*.fix*-backup
+*.backup.tsx
+
+# Local audit reports
+backend/audit-report.json
+backend/production-audit.json

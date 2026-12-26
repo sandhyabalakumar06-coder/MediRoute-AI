@@ -1,7 +1,10 @@
 import express, { Request, Response } from "express";
 import prisma from "../prisma";
 import authMiddleware from "../middleware/authMiddleware";
-import { getRoadRoute } from "../services/routeService";
+import {
+  getRoadRoute,
+  isValidCoordinate,
+} from "../services/routeService";
 
 const router = express.Router();
 
@@ -205,14 +208,22 @@ router.get(
         });
       }
 
+
+      if (!["PATIENT", "FAMILY", "ADMIN"].includes(user.role)) {
+        return res.status(403).json({
+          success: false,
+          message: "You are not allowed to access hospital matching data",
+        });
+      }
+
       const emergencyId = String(
         req.params.emergencyId
       );
 
-      if (!emergencyId) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(emergencyId)) {
         return res.status(400).json({
           success: false,
-          message: "Emergency ID is required",
+          message: "Invalid emergency ID format",
         });
       }
 
@@ -243,7 +254,19 @@ router.get(
           message: "You cannot access this emergency",
         });
       }
+     // VALIDATE EMERGENCY GPS
 
+if (
+  !isValidCoordinate(
+    emergency.latitude,
+    emergency.longitude
+  )
+) {
+  return res.status(422).json({
+    success: false,
+    message: "Emergency location contains invalid GPS coordinates",
+  });
+}
       // FETCH HOSPITALS
 
       const hospitals =
@@ -268,7 +291,30 @@ router.get(
           message: "No eligible emergency hospitals found",
         });
       }
+     // EXCLUDE HOSPITALS WITH INVALID GPS
 
+const validHospitals = hospitals.filter((hospital) =>
+  isValidCoordinate(
+    hospital.latitude,
+    hospital.longitude
+  )
+);
+
+const excludedHospitalsCount =
+  hospitals.length - validHospitals.length;
+
+if (validHospitals.length === 0) {
+  return res.status(404).json({
+    success: false,
+    message: "No eligible hospitals with valid GPS coordinates found",
+  });
+}
+
+if (excludedHospitalsCount > 0) {
+  console.warn(
+    `${excludedHospitalsCount} hospitals excluded due to invalid GPS coordinates`
+  );
+}
       const symptoms = emergency.symptoms || "";
 
       const severity = (
@@ -285,7 +331,7 @@ router.get(
       // ------------------------------------
 
       const recommendations = await Promise.all(
-        hospitals.map(async (hospital) => {
+        validHospitals.map(async (hospital) => {
 
           // ROAD ROUTE
 
@@ -599,20 +645,21 @@ router.get(
 
             severityScore: emergency.severityScore,
 
-            availableBeds: hospital.availableBeds,
+                       availableBeds: isVerificationFresh
+              ? hospital.availableBeds
+              : null,
 
-            availableIcuBeds:
-              hospital.availableIcuBeds,
+            availableIcuBeds: isVerificationFresh
+              ? hospital.availableIcuBeds
+              : null,
 
-            verifiedAvailableBeds:
-              isVerificationFresh
-                ? hospital.availableBeds
-                : null,
+            verifiedAvailableBeds: isVerificationFresh
+              ? hospital.availableBeds
+              : null,
 
-            verifiedAvailableIcuBeds:
-              isVerificationFresh
-                ? hospital.availableIcuBeds
-                : null,
+            verifiedAvailableIcuBeds: isVerificationFresh
+              ? hospital.availableIcuBeds
+              : null,
 
             availabilityStatus,
 
@@ -920,14 +967,22 @@ router.get(
         });
       }
 
+
+      if (!["PATIENT", "FAMILY", "ADMIN"].includes(user.role)) {
+        return res.status(403).json({
+          success: false,
+          message: "You are not allowed to access hospital matching history",
+        });
+      }
+
       const emergencyId = String(
         req.params.emergencyId
       );
 
-      if (!emergencyId) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(emergencyId)) {
         return res.status(400).json({
           success: false,
-          message: "Emergency ID is required",
+          message: "Invalid emergency ID format",
         });
       }
 

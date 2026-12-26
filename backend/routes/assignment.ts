@@ -134,16 +134,16 @@ router.post(
           where: {
             id: emergencyId,
           },
-          include: {
-            ambulance: true,
-            patient: {
-              select: {
-                id: true,
-                name: true,
-                phone: true,
-              },
-            },
-          },
+          select: {
+  id: true,
+  patientId: true,
+  ambulance: {
+    select: {
+      vehicleNumber: true,
+      phone: true,
+    },
+  },
+},
         });
       });
 
@@ -220,12 +220,17 @@ router.post(
       // ==================================================
 
       return res.status(200).json({
-        success: true,
-        message: "Ambulance assigned successfully",
-        assignment,
-        note:
-          "This is a simulated assignment. No real ambulance has been dispatched.",
-      });
+  success: true,
+  message: "Ambulance assigned successfully",
+  assignment: {
+    id: assignment.id,
+    ambulance: {
+      vehicleNumber: assignment.ambulance?.vehicleNumber ?? null,
+    },
+  },
+  note:
+    "This is a simulated assignment. No real ambulance has been dispatched.",
+});
     } catch (error) {
       console.error("Ambulance Assignment Error:", error);
 

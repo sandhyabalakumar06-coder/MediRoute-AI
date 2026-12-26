@@ -21,9 +21,13 @@ async function getDriverAmbulance(userId: string) {
     where: {
       id: userId,
     },
+    select: {
+      phone: true,
+      role: true,
+    },
   });
 
-  if (!driver) {
+  if (!driver || driver.role !== "AMBULANCE_DRIVER") {
     return null;
   }
 
@@ -31,12 +35,15 @@ async function getDriverAmbulance(userId: string) {
     where: {
       phone: driver.phone,
     },
+    select: {
+      id: true,
+      vehicleNumber: true,
+    },
   });
 }
 
 // ======================================================
 // SEND PATIENT NOTIFICATION
-// IN-APP + BROWSER PUSH
 // ======================================================
 
 async function notifyPatient(
@@ -89,14 +96,33 @@ router.get(
             in: ["AMBULANCE_ASSIGNED", "PICKED_UP"],
           },
         },
-        include: {
+        select: {
+          id: true,
+          patientId: true,
+          symptoms: true,
+          severity: true,
+          latitude: true,
+          longitude: true,
+          status: true,
+          createdAt: true,
+          updatedAt: true,
+          recommendedAction: true,
+          severityExplanation: true,
+          severityScore: true,
+
           patient: {
             select: {
               name: true,
               phone: true,
             },
           },
-          ambulance: true,
+
+          ambulance: {
+            select: {
+              id: true,
+              vehicleNumber: true,
+            },
+          },
         },
         orderBy: {
           createdAt: "desc",
@@ -121,7 +147,6 @@ router.get(
 
 // ======================================================
 // PATCH: UPDATE AMBULANCE GPS LOCATION
-// AND SAVE GPS HISTORY
 // ======================================================
 
 router.patch(
@@ -139,8 +164,6 @@ router.patch(
       }
 
       const { latitude, longitude } = req.body;
-
-      // Validate GPS coordinates
 
       if (
         typeof latitude !== "number" ||
@@ -167,8 +190,6 @@ router.patch(
         });
       }
 
-      // Find active emergency assignment
-
       const activeAssignment =
         await prisma.emergencyRequest.findFirst({
           where: {
@@ -180,6 +201,9 @@ router.patch(
           orderBy: {
             createdAt: "desc",
           },
+          select: {
+            id: true,
+          },
         });
 
       if (!activeAssignment) {
@@ -188,8 +212,6 @@ router.patch(
           message: "No active emergency assignment found",
         });
       }
-
-      // Update current GPS and save history atomically
 
       const updatedAmbulance = await prisma.$transaction(
         async (tx) => {
@@ -218,6 +240,9 @@ router.patch(
                 latitude,
                 longitude,
               },
+              select: {
+                recordedAt: true,
+              },
             });
 
           return {
@@ -229,8 +254,7 @@ router.patch(
 
       return res.status(200).json({
         success: true,
-        message:
-          "Ambulance GPS location and history updated successfully",
+        message: "Ambulance GPS location and history updated successfully",
         ambulance: updatedAmbulance,
       });
     } catch (error) {
@@ -284,8 +308,6 @@ router.patch(
         });
       }
 
-      // Atomic pickup update
-
       const result = await prisma.$transaction(async (tx) => {
         const updated = await tx.emergencyRequest.updateMany({
           where: {
@@ -306,9 +328,25 @@ router.patch(
           where: {
             id: emergencyId,
           },
-          include: {
-            patient: true,
-            ambulance: true,
+          select: {
+            id: true,
+            patientId: true,
+            status: true,
+            updatedAt: true,
+
+            patient: {
+              select: {
+                name: true,
+                phone: true,
+              },
+            },
+
+            ambulance: {
+              select: {
+                id: true,
+                vehicleNumber: true,
+              },
+            },
           },
         });
       });
@@ -316,8 +354,6 @@ router.patch(
       if (!result) {
         throw new Error("EMERGENCY_NOT_FOUND");
       }
-
-      // Send In-App + Push Notification
 
       await notifyPatient(
         result.patientId,
@@ -373,8 +409,7 @@ router.patch(
       if (!user || user.role !== "AMBULANCE_DRIVER") {
         return res.status(403).json({
           success: false,
-          message:
-            "Only ambulance drivers can complete emergencies",
+          message: "Only ambulance drivers can complete emergencies",
         });
       }
 
@@ -399,8 +434,6 @@ router.patch(
           message: "No ambulance linked to this driver",
         });
       }
-
-      // Complete journey and release ambulance atomically
 
       const result = await prisma.$transaction(async (tx) => {
         const updated = await tx.emergencyRequest.updateMany({
@@ -431,9 +464,25 @@ router.patch(
           where: {
             id: emergencyId,
           },
-          include: {
-            patient: true,
-            ambulance: true,
+          select: {
+            id: true,
+            patientId: true,
+            status: true,
+            updatedAt: true,
+
+            patient: {
+              select: {
+                name: true,
+                phone: true,
+              },
+            },
+
+            ambulance: {
+              select: {
+                id: true,
+                vehicleNumber: true,
+              },
+            },
           },
         });
       });
@@ -441,8 +490,6 @@ router.patch(
       if (!result) {
         throw new Error("EMERGENCY_NOT_FOUND");
       }
-
-      // Send In-App + Push Notification
 
       await notifyPatient(
         result.patientId,
@@ -454,8 +501,7 @@ router.patch(
         success: true,
         message: "Emergency journey completed successfully",
         emergency: result,
-        note:
-          "This is a simulated workflow, not a real dispatch or hospital handover.",
+        note: "This is a simulated workflow, not a real dispatch or hospital handover.",
       });
     } catch (error) {
       const message =

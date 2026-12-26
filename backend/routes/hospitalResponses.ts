@@ -22,6 +22,28 @@ function getRouteParam(
   return Array.isArray(param) ? param[0] ?? "" : param ?? "";
 }
 
+// UUID validation
+function isValidUuid(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+    value
+  );
+}
+
+// Safely accept only JSON objects as request bodies.
+function getRequestBody(req: Request): Record<string, unknown> {
+  const body: unknown = req.body;
+
+  if (
+    body === null ||
+    typeof body !== "object" ||
+    Array.isArray(body)
+  ) {
+    return {};
+  }
+
+  return body as Record<string, unknown>;
+}
+
 // ============================================
 // ADMIN: CREATE HOSPITAL REQUESTS
 // ============================================
@@ -41,30 +63,49 @@ router.post(
       }
 
       const emergencyId = getRouteParam(req.params.emergencyId);
-      const { hospitalIds } = req.body;
+      const body = getRequestBody(req);
+      const hospitalIds = body.hospitalIds;
 
-      if (!emergencyId) {
+      // Validate emergency UUID
+      if (!isValidUuid(emergencyId)) {
         return res.status(400).json({
           success: false,
-          message: "Valid emergency ID is required",
+          message: "Invalid emergency ID format",
         });
       }
 
+      // Validate hospital IDs
       if (
         !Array.isArray(hospitalIds) ||
         hospitalIds.length === 0 ||
+        hospitalIds.length > 10 ||
         !hospitalIds.every(
-          (id: unknown) => typeof id === "string" && id.length > 0
+          (id: unknown) =>
+            typeof id === "string" && isValidUuid(id.trim())
         )
       ) {
         return res.status(400).json({
           success: false,
-          message: "Valid hospitalIds array is required",
+          message:
+            "Valid hospitalIds array is required (maximum 10 hospitals)",
         });
       }
 
+      const uniqueHospitalIds = [
+        ...new Set(
+          hospitalIds.map((id: string) => id.trim())
+        ),
+      ];
+
+      // Find emergency
       const emergency = await prisma.emergencyRequest.findUnique({
-        where: { id: emergencyId },
+        where: {
+          id: emergencyId,
+        },
+        select: {
+          id: true,
+          status: true,
+        },
       });
 
       if (!emergency) {
@@ -81,9 +122,12 @@ router.post(
         });
       }
 
+      // Validate hospitals
       const hospitals = await prisma.hospital.findMany({
         where: {
-          id: { in: hospitalIds },
+          id: {
+            in: uniqueHospitalIds,
+          },
           isActive: true,
           emergencyCapable: true,
           hasEmergencyDepartment: true,
@@ -93,13 +137,14 @@ router.post(
         },
       });
 
-      if (hospitals.length !== new Set(hospitalIds).size) {
+      if (hospitals.length !== uniqueHospitalIds.length) {
         return res.status(400).json({
           success: false,
           message: "One or more hospitals are invalid or unavailable",
         });
       }
 
+      // Create hospital requests
       const result = await prisma.hospitalResponse.createMany({
         data: hospitals.map((hospital) => ({
           emergencyId,
@@ -146,8 +191,11 @@ router.get(
         });
       }
 
+      // Find hospital connected to authenticated staff
       const staff = await prisma.user.findUnique({
-        where: { id: user.userId },
+        where: {
+          id: user.userId,
+        },
         select: {
           hospitalId: true,
         },
@@ -162,22 +210,39 @@ router.get(
         });
       }
 
+      // Fetch requests belonging only to this hospital
       const requests = await prisma.hospitalResponse.findMany({
         where: {
           hospitalId,
         },
-        include: {
+
+        select: {
+          id: true,
+          status: true,
+          message: true,
+          createdAt: true,
+          respondedAt: true,
+
           emergency: {
-            include: {
+            select: {
+              id: true,
+              severity: true,
+              severityScore: true,
+              createdAt: true,
+              symptoms: true,
+              latitude: true,
+              longitude: true,
+              status: true,
+
               patient: {
                 select: {
-                  id: true,
                   name: true,
                   phone: true,
                 },
               },
             },
           },
+
           hospital: {
             select: {
               id: true,
@@ -186,15 +251,36 @@ router.get(
             },
           },
         },
+
         orderBy: {
           createdAt: "desc",
         },
       });
 
+      // ============================================
+      // FIX 31: PATIENT DATA PRIVACY
+      // ============================================
+
+      // Only the hospital that accepted the emergency
+      // can access patient name and phone number.
+
+      const safeRequests = requests.map((request) => ({
+        ...request,
+
+        emergency: {
+          ...request.emergency,
+
+          patient:
+            request.status === "ACCEPTED"
+              ? request.emergency.patient
+              : null,
+        },
+      }));
+
       return res.status(200).json({
         success: true,
-        count: requests.length,
-        requests,
+        count: safeRequests.length,
+        requests: safeRequests,
       });
     } catch (error) {
       console.error("Hospital Requests Error:", error);
@@ -226,15 +312,20 @@ router.patch(
       }
 
       const responseId = getRouteParam(req.params.responseId);
-      const { status, message } = req.body;
+      const body = getRequestBody(req);
 
-      if (!responseId) {
+      const status = body.status;
+      const message = body.message;
+
+      // Validate response UUID
+      if (!isValidUuid(responseId)) {
         return res.status(400).json({
           success: false,
-          message: "Valid response ID is required",
+          message: "Invalid response ID format",
         });
       }
 
+      // Validate status
       if (status !== "ACCEPTED" && status !== "REJECTED") {
         return res.status(400).json({
           success: false,
@@ -242,6 +333,7 @@ router.patch(
         });
       }
 
+      // Validate optional message
       if (
         message !== undefined &&
         (typeof message !== "string" || message.length > 500)
@@ -252,8 +344,11 @@ router.patch(
         });
       }
 
+      // Find staff hospital
       const staff = await prisma.user.findUnique({
-        where: { id: user.userId },
+        where: {
+          id: user.userId,
+        },
         select: {
           hospitalId: true,
         },
@@ -268,13 +363,19 @@ router.patch(
         });
       }
 
+      // Find hospital response
       const hospitalResponse =
         await prisma.hospitalResponse.findUnique({
           where: {
             id: responseId,
           },
           include: {
-            emergency: true,
+            emergency: {
+              select: {
+                id: true,
+                status: true,
+              },
+            },
           },
         });
 
@@ -285,6 +386,7 @@ router.patch(
         });
       }
 
+      // Verify hospital ownership
       if (hospitalResponse.hospitalId !== hospitalId) {
         return res.status(403).json({
           success: false,
@@ -292,6 +394,7 @@ router.patch(
         });
       }
 
+      // Prevent duplicate response
       if (hospitalResponse.status !== "PENDING") {
         return res.status(409).json({
           success: false,
@@ -312,7 +415,7 @@ router.patch(
 
       const updatedResponse = await prisma.$transaction(
         async (tx) => {
-          // Step 1: Only one hospital can accept
+          // Step 1: Only one hospital can accept an emergency.
           if (status === "ACCEPTED") {
             const emergencyUpdate =
               await tx.emergencyRequest.updateMany({
@@ -330,7 +433,7 @@ router.patch(
             }
           }
 
-          // Step 2: Update selected hospital response
+          // Step 2: Update only this hospital's pending response.
           const responseUpdate =
             await tx.hospitalResponse.updateMany({
               where: {
@@ -340,7 +443,10 @@ router.patch(
               },
               data: {
                 status,
-                message: message?.trim() || null,
+                message:
+                  typeof message === "string"
+                    ? message.trim() || null
+                    : null,
                 respondedAt: new Date(),
               },
             });
@@ -349,7 +455,8 @@ router.patch(
             throw new Error("RESPONSE_ALREADY_UPDATED");
           }
 
-          // Step 3: Close all other pending hospitals
+          // Step 3: Close other pending hospital responses
+          // after one hospital accepts the emergency.
           if (status === "ACCEPTED") {
             await tx.hospitalResponse.updateMany({
               where: {
@@ -368,7 +475,7 @@ router.patch(
             });
           }
 
-          // Step 4: Return updated response
+          // Step 4: Return updated response.
           return tx.hospitalResponse.findUnique({
             where: {
               id: responseId,
@@ -387,8 +494,12 @@ router.patch(
             where: {
               id: hospitalResponse.emergencyId,
             },
-            include: {
-              patient: true,
+            select: {
+              patient: {
+                select: {
+                  id: true,
+                },
+              },
             },
           });
 

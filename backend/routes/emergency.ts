@@ -1,11 +1,26 @@
 import express, { Request, Response } from "express";
 import prisma from "../prisma";
 import authMiddleware from "../middleware/authMiddleware";
+import { rateLimit } from "express-rate-limit";
 import { predictEmergencySeverity } from "../services/severityService";
 import { sendNotificationToUser } from "../services/notificationService";
-import { getRoadRoute } from "../services/routeService";
+import {
+  getRoadRoute,
+  isValidCoordinate,
+} from "../services/routeService";
 
 const router = express.Router();
+
+const emergencyRequestLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many emergency requests. Please try again after 15 minutes.",
+  },
+});
 
 interface AuthenticatedRequest extends Request {
   user?: {
@@ -14,6 +29,17 @@ interface AuthenticatedRequest extends Request {
   };
 }
 
+const getEmergencyId = (req: Request): string | null => {
+  const rawId = req.params.emergencyId;
+  const id = Array.isArray(rawId) ? rawId[0] : rawId;
+
+  if (typeof id !== "string" || !id.trim()) {
+    return null;
+  }
+
+  return id.trim();
+};
+
 // ======================================================
 // CREATE EMERGENCY + AUTOMATIC HOSPITAL REQUESTS
 // ======================================================
@@ -21,17 +47,28 @@ interface AuthenticatedRequest extends Request {
 router.post(
   "/request",
   authMiddleware,
+  emergencyRequestLimiter,
   async (req: Request, res: Response) => {
     try {
       const authenticatedRequest = req as AuthenticatedRequest;
       const userId = authenticatedRequest.user?.userId;
+      const userRole = authenticatedRequest.user?.role;
 
-      const { symptoms, latitude, longitude } = req.body;
+      const body = req.body ?? {};
+      const { symptoms, latitude, longitude } = body;
 
       if (!userId) {
         return res.status(401).json({
           success: false,
           message: "User authentication required",
+        });
+      }
+
+      if (!["PATIENT", "FAMILY"].includes(userRole ?? "")) {
+        return res.status(403).json({
+          success: false,
+          message:
+            "Only patients and family members can create emergency requests",
         });
       }
 
@@ -61,6 +98,12 @@ router.post(
           message: "Symptoms must be valid text",
         });
       }
+      if (typeof symptoms !== "string" || !symptoms.trim()) {
+        return res.status(400).json({
+          success: false,
+          message: "Please describe your emergency.",
+        });
+      }
 
       if (
         typeof symptoms === "string" &&
@@ -85,56 +128,66 @@ router.post(
         typeof symptoms === "string" &&
         symptoms.trim().length > 0
       ) {
-        const prediction =
-          predictEmergencySeverity(symptoms);
+        const prediction = predictEmergencySeverity(symptoms);
 
         severity = prediction.severity;
         severityScore = prediction.severityScore;
-        severityExplanation =
-          prediction.severityExplanation;
-        recommendedAction =
-          prediction.recommendedAction;
+        severityExplanation = prediction.severityExplanation;
+        recommendedAction = prediction.recommendedAction;
       }
 
       // STEP 1: Create emergency
 
-      const emergency =
-        await prisma.emergencyRequest.create({
-          data: {
-            patientId: userId,
-            symptoms: symptoms?.trim() || null,
-            severity,
-            severityScore,
-            severityExplanation,
-            recommendedAction,
-            latitude,
-            longitude,
-            status: "REQUESTED",
-          },
-        });
+      const emergency = await prisma.emergencyRequest.create({
+        data: {
+          patientId: userId,
+          symptoms:
+            typeof symptoms === "string"
+              ? symptoms.trim() || null
+              : null,
+          severity,
+          severityScore,
+          severityExplanation,
+          recommendedAction,
+          latitude,
+          longitude,
+          status: "REQUESTED",
+        },
+        select: {
+          id: true,
+          symptoms: true,
+          severity: true,
+          severityScore: true,
+          severityExplanation: true,
+          recommendedAction: true,
+          latitude: true,
+          longitude: true,
+          status: true,
+          createdAt: true,
+        },
+      });
 
       // STEP 2: Find active emergency-capable hospitals
 
-      const hospitals =
-        await prisma.hospital.findMany({
-          where: {
-            isActive: true,
-            emergencyCapable: true,
-            hasEmergencyDepartment: true,
-          },
-          select: {
-            id: true,
-            name: true,
-            staffMembers: {
-              where: {
-                role: "HOSPITAL_STAFF",
-              },
-              select: {
-                id: true,
-              },
+      const hospitals = await prisma.hospital.findMany({
+        where: {
+          isActive: true,
+          emergencyCapable: true,
+          hasEmergencyDepartment: true,
+        },
+        select: {
+          id: true,
+          name: true,
+          staffMembers: {
+            where: {
+              role: "HOSPITAL_STAFF",
+            },
+            select: {
+              id: true,
             },
           },
-        });
+        },
+      });
 
       // STEP 3: Create hospital response records
 
@@ -157,7 +210,7 @@ router.post(
         for (const staff of hospital.staffMembers) {
           try {
             await sendNotificationToUser(staff.id, {
-              title: "🚨 New Emergency Request",
+              title: "New Emergency Request",
               body: `${severity} emergency request received. Please check your hospital dashboard.`,
               url: "/hospital-dashboard",
             });
@@ -172,9 +225,7 @@ router.post(
         }
       }
 
-      // ==================================================
-      // STEP 5: SEND NOTIFICATIONS TO ADMINISTRATORS
-      // ==================================================
+      // STEP 5: Send notifications to administrators
 
       let adminNotificationAttempts = 0;
 
@@ -191,7 +242,7 @@ router.post(
         for (const admin of admins) {
           try {
             await sendNotificationToUser(admin.id, {
-              title: "🚨 New Emergency Alert",
+              title: "New Emergency Alert",
               body: `${severity} emergency received. Request ID: ${emergency.id}`,
               url: "/admin-dashboard",
             });
@@ -211,36 +262,19 @@ router.post(
         );
       }
 
-      // STEP 6: SEND RESPONSE
+      // STEP 6: Send limited response
 
       return res.status(201).json({
-        success: true,
-
-        message:
-          "Emergency created and hospital requests generated",
-
-        emergency,
-
-        aiPrediction: {
-          severity,
-          severityScore,
-          severityExplanation,
-          recommendedAction,
-        },
-
-        hospitalNotification: {
-          hospitalsSelected: hospitals.length,
-          staffNotificationAttempts: notifiedStaffCount,
-          message:
-            "Hospital requests were created. In-app notifications were saved and browser push was attempted for registered hospital staff devices.",
-        },
-
-        adminNotification: {
-          adminNotificationAttempts,
-          message:
-            "Admin in-app notification saves and browser push attempts completed for administrator accounts.",
-        },
-      });
+  success: true,
+  message: "Emergency request created successfully.",
+  emergency,
+  aiPrediction: {
+    severity,
+    severityScore,
+    severityExplanation,
+    recommendedAction,
+  },
+});
     } catch (error) {
       console.error("Emergency Request Error:", error);
 
@@ -261,11 +295,8 @@ router.get(
   authMiddleware,
   async (req: Request, res: Response) => {
     try {
-      const authenticatedRequest =
-        req as AuthenticatedRequest;
-
-      const userId =
-        authenticatedRequest.user?.userId;
+      const authenticatedRequest = req as AuthenticatedRequest;
+      const userId = authenticatedRequest.user?.userId;
 
       if (!userId) {
         return res.status(401).json({
@@ -274,53 +305,75 @@ router.get(
         });
       }
 
-      const emergencies =
-        await prisma.emergencyRequest.findMany({
-          where: {
-            patientId: userId,
+      const userRole = authenticatedRequest.user?.role;
+
+      if (userRole !== "PATIENT" && userRole !== "FAMILY") {
+        return res.status(403).json({
+          success: false,
+          message: "Only patients and family members can access emergency history",
+        });
+      }
+      const emergencies = await prisma.emergencyRequest.findMany({
+        where: {
+          patientId: userId,
+        },
+
+        select: {
+          id: true,
+          symptoms: true,
+          severity: true,
+          severityScore: true,
+          severityExplanation: true,
+          recommendedAction: true,
+          latitude: true,
+          longitude: true,
+          status: true,
+          createdAt: true,
+
+          ambulance: {
+            select: {
+              id: true,
+              vehicleNumber: true,
+              driverName: true,
+              latitude: true,
+              longitude: true,
+              isAvailable: true,
+            },
           },
 
-          include: {
-            ambulance: {
-              select: {
-                id: true,
-                vehicleNumber: true,
-                driverName: true,
-                latitude: true,
-                longitude: true,
-                isAvailable: true,
-              },
-            },
+          hospitalResponses: {
+            select: {
+              id: true,
+              status: true,
+              message: true,
+              createdAt: true,
+              respondedAt: true,
 
-            hospitalResponses: {
-              include: {
-                hospital: {
-                  select: {
-                    id: true,
-                    name: true,
-                    address: true,
-                    city: true,
-                  },
+              hospital: {
+                select: {
+                  id: true,
+                  name: true,
+                  address: true,
+                  city: true,
                 },
               },
+            },
 
-              orderBy: {
-                createdAt: "asc",
-              },
+            orderBy: {
+              createdAt: "asc",
             },
           },
+        },
 
-          orderBy: {
-            createdAt: "desc",
-          },
-        });
+        orderBy: {
+          createdAt: "desc",
+        },
+      });
 
       return res.status(200).json({
         success: true,
-
         message:
           "Emergency history with hospital responses and ambulance GPS fetched successfully",
-
         count: emergencies.length,
         emergencies,
       });
@@ -344,19 +397,9 @@ router.get(
   authMiddleware,
   async (req: Request, res: Response) => {
     try {
-      const authenticatedRequest =
-        req as AuthenticatedRequest;
-
-      const userId =
-        authenticatedRequest.user?.userId;
-
-      const rawEmergencyId =
-        req.params.emergencyId;
-
-      const emergencyId =
-        Array.isArray(rawEmergencyId)
-          ? rawEmergencyId[0]
-          : rawEmergencyId;
+      const authenticatedRequest = req as AuthenticatedRequest;
+      const userId = authenticatedRequest.user?.userId;
+      const emergencyId = getEmergencyId(req);
 
       if (!userId) {
         return res.status(401).json({
@@ -374,26 +417,25 @@ router.get(
 
       // Verify emergency belongs to logged-in patient
 
-      const emergency =
-        await prisma.emergencyRequest.findFirst({
-          where: {
-            id: emergencyId,
-            patientId: userId,
-          },
+      const emergency = await prisma.emergencyRequest.findFirst({
+        where: {
+          id: emergencyId,
+          patientId: userId,
+        },
 
-          select: {
-            id: true,
-            status: true,
-            ambulanceId: true,
+        select: {
+          id: true,
+          status: true,
+          ambulanceId: true,
 
-            ambulance: {
-              select: {
-                vehicleNumber: true,
-                driverName: true,
-              },
+          ambulance: {
+            select: {
+              vehicleNumber: true,
+              driverName: true,
             },
           },
-        });
+        },
+      });
 
       if (!emergency) {
         return res.status(404).json({
@@ -411,30 +453,27 @@ router.get(
 
       // Fetch GPS history in chronological order
 
-      const locations =
-        await prisma.ambulanceLocation.findMany({
-          where: {
-            emergencyId: emergency.id,
-            ambulanceId: emergency.ambulanceId,
-          },
+      const locations = await prisma.ambulanceLocation.findMany({
+        where: {
+          emergencyId: emergency.id,
+          ambulanceId: emergency.ambulanceId,
+        },
 
-          orderBy: {
-            recordedAt: "asc",
-          },
+        orderBy: {
+          recordedAt: "asc",
+        },
 
-          select: {
-            id: true,
-            latitude: true,
-            longitude: true,
-            recordedAt: true,
-          },
-        });
+        select: {
+          id: true,
+          latitude: true,
+          longitude: true,
+          recordedAt: true,
+        },
+      });
 
       return res.status(200).json({
         success: true,
-
-        message:
-          "Ambulance GPS movement history fetched successfully",
+        message: "Ambulance GPS movement history fetched successfully",
 
         emergency: {
           id: emergency.id,
@@ -444,19 +483,14 @@ router.get(
         ambulance: emergency.ambulance,
 
         totalLocations: locations.length,
-
         locations,
       });
     } catch (error) {
-      console.error(
-        "Ambulance GPS History Error:",
-        error
-      );
+      console.error("Ambulance GPS History Error:", error);
 
       return res.status(500).json({
         success: false,
-        message:
-          "Unable to fetch ambulance GPS history",
+        message: "Unable to fetch ambulance GPS history",
       });
     }
   }
@@ -471,19 +505,9 @@ router.get(
   authMiddleware,
   async (req: Request, res: Response) => {
     try {
-      const authenticatedRequest =
-        req as AuthenticatedRequest;
-
-      const userId =
-        authenticatedRequest.user?.userId;
-
-      const rawEmergencyId =
-        req.params.emergencyId;
-
-      const emergencyId =
-        Array.isArray(rawEmergencyId)
-          ? rawEmergencyId[0]
-          : rawEmergencyId;
+      const authenticatedRequest = req as AuthenticatedRequest;
+      const userId = authenticatedRequest.user?.userId;
+      const emergencyId = getEmergencyId(req);
 
       if (!userId) {
         return res.status(401).json({
@@ -501,24 +525,27 @@ router.get(
 
       // Fetch emergency belonging to logged-in patient
 
-      const emergency =
-        await prisma.emergencyRequest.findFirst({
-          where: {
-            id: emergencyId,
-            patientId: userId,
-          },
+      const emergency = await prisma.emergencyRequest.findFirst({
+        where: {
+          id: emergencyId,
+          patientId: userId,
+        },
 
-          include: {
-            ambulance: {
-              select: {
-                id: true,
-                vehicleNumber: true,
-                latitude: true,
-                longitude: true,
-              },
+        select: {
+          id: true,
+          latitude: true,
+          longitude: true,
+
+          ambulance: {
+            select: {
+              id: true,
+              vehicleNumber: true,
+              latitude: true,
+              longitude: true,
             },
           },
-        });
+        },
+      });
 
       if (!emergency) {
         return res.status(404).json({
@@ -529,18 +556,44 @@ router.get(
 
       // Check ambulance assignment and GPS
 
-      if (
-        !emergency.ambulance ||
-        emergency.ambulance.latitude === null ||
-        emergency.ambulance.longitude === null
-      ) {
-        return res.status(404).json({
-          success: false,
-          message:
-            "Ambulance GPS location is not available",
-        });
-      }
+if (
+  !emergency.ambulance ||
+  emergency.ambulance.latitude === null ||
+  emergency.ambulance.longitude === null
+) {
+  return res.status(404).json({
+    success: false,
+    message: "Ambulance GPS location is not available",
+  });
+}
 
+// Validate ambulance GPS coordinates
+
+if (
+  !isValidCoordinate(
+    emergency.ambulance.latitude,
+    emergency.ambulance.longitude
+  )
+) {
+  return res.status(422).json({
+    success: false,
+    message: "Ambulance GPS coordinates are invalid",
+  });
+}
+
+// Validate emergency destination GPS
+
+if (
+  !isValidCoordinate(
+    emergency.latitude,
+    emergency.longitude
+  )
+) {
+  return res.status(422).json({
+    success: false,
+    message: "Emergency destination GPS coordinates are invalid",
+  });
+}
       // Calculate road route and GeoJSON coordinates using OSRM
 
       const route = await getRoadRoute(
@@ -552,19 +605,12 @@ router.get(
 
       return res.status(200).json({
         success: true,
-
-        message:
-          "Ambulance road route calculated successfully",
+        message: "Ambulance road route calculated successfully",
 
         ambulance: {
-          vehicleNumber:
-            emergency.ambulance.vehicleNumber,
-
-          latitude:
-            emergency.ambulance.latitude,
-
-          longitude:
-            emergency.ambulance.longitude,
+          vehicleNumber: emergency.ambulance.vehicleNumber,
+          latitude: emergency.ambulance.latitude,
+          longitude: emergency.ambulance.longitude,
         },
 
         destination: {
@@ -574,27 +620,19 @@ router.get(
 
         route: {
           distanceKm: route.distanceKm,
-
-          durationMinutes:
-            route.durationMinutes,
+          durationMinutes: route.durationMinutes,
 
           etaMinutes:
             route.routingMethod === "OSRM"
               ? route.durationMinutes
               : null,
 
-          routingMethod:
-            route.routingMethod,
-
-          coordinates:
-            route.coordinates,
+          routingMethod: route.routingMethod,
+          coordinates: route.coordinates,
         },
       });
     } catch (error) {
-      console.error(
-        "Ambulance Route Error:",
-        error
-      );
+      console.error("Ambulance Route Error:", error);
 
       return res.status(500).json({
         success: false,
@@ -613,19 +651,9 @@ router.get(
   authMiddleware,
   async (req: Request, res: Response) => {
     try {
-      const authenticatedRequest =
-        req as AuthenticatedRequest;
-
-      const userId =
-        authenticatedRequest.user?.userId;
-
-      const rawEmergencyId =
-        req.params.emergencyId;
-
-      const emergencyId =
-        Array.isArray(rawEmergencyId)
-          ? rawEmergencyId[0]
-          : rawEmergencyId;
+      const authenticatedRequest = req as AuthenticatedRequest;
+      const userId = authenticatedRequest.user?.userId;
+      const emergencyId = getEmergencyId(req);
 
       if (!userId) {
         return res.status(401).json({
@@ -641,39 +669,55 @@ router.get(
         });
       }
 
-      const emergency =
-        await prisma.emergencyRequest.findFirst({
-          where: {
-            id: emergencyId,
-            patientId: userId,
+      const emergency = await prisma.emergencyRequest.findFirst({
+        where: {
+          id: emergencyId,
+          patientId: userId,
+        },
+
+        select: {
+          id: true,
+          symptoms: true,
+          severity: true,
+          severityScore: true,
+          severityExplanation: true,
+          recommendedAction: true,
+          latitude: true,
+          longitude: true,
+          status: true,
+          createdAt: true,
+
+          ambulance: {
+            select: {
+              id: true,
+              vehicleNumber: true,
+              driverName: true,
+              latitude: true,
+              longitude: true,
+              isAvailable: true,
+            },
           },
 
-          include: {
-            ambulance: {
-              select: {
-                id: true,
-                vehicleNumber: true,
-                driverName: true,
-                latitude: true,
-                longitude: true,
-                isAvailable: true,
-              },
-            },
+          hospitalResponses: {
+            select: {
+              id: true,
+              status: true,
+              message: true,
+              createdAt: true,
+              respondedAt: true,
 
-            hospitalResponses: {
-              include: {
-                hospital: {
-                  select: {
-                    id: true,
-                    name: true,
-                    address: true,
-                    city: true,
-                  },
+              hospital: {
+                select: {
+                  id: true,
+                  name: true,
+                  address: true,
+                  city: true,
                 },
               },
             },
           },
-        });
+        },
+      });
 
       if (!emergency) {
         return res.status(404).json({
@@ -684,17 +728,12 @@ router.get(
 
       return res.status(200).json({
         success: true,
-
         message:
           "Emergency status with ambulance GPS fetched successfully",
-
         emergency,
       });
     } catch (error) {
-      console.error(
-        "Emergency Status Error:",
-        error
-      );
+      console.error("Emergency Status Error:", error);
 
       return res.status(500).json({
         success: false,
@@ -705,3 +744,5 @@ router.get(
 );
 
 export default router;
+
+

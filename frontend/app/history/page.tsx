@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import API_URL from "../lib/api";
 import dynamic from "next/dynamic";
@@ -93,7 +93,18 @@ interface LocationHistoryResponse {
 
 export default function EmergencyHistoryPage() {
   const router = useRouter();
+    const unauthorizedHandled = useRef(false);
 
+  const handleUnauthorized = useCallback(() => {
+    if (unauthorizedHandled.current) return;
+ 
+    unauthorizedHandled.current = true;
+
+    localStorage.removeItem("mediroute_token");
+    localStorage.removeItem("mediroute_user");
+
+    router.replace("/login");
+  }, [router]);
   const [emergencies, setEmergencies] = useState<Emergency[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -159,7 +170,10 @@ export default function EmergencyHistoryPage() {
             },
           }
         );
-
+        if (response.status === 401) {
+  handleUnauthorized();
+  return;
+}
         const data: RouteResponse = await response.json();
 
         if (!response.ok || !data.success || !data.route) {
@@ -205,7 +219,10 @@ export default function EmergencyHistoryPage() {
               Authorization: `Bearer ${token}`,
             },
           }
-        );
+        );if (response.status === 401) {
+  handleUnauthorized();
+  return;
+}
 
         const data: LocationHistoryResponse = await response.json();
 
@@ -262,7 +279,10 @@ export default function EmergencyHistoryPage() {
             },
           }
         );
-
+        if (response.status === 401) {
+  handleUnauthorized();
+  return;
+}
         const data = await response.json();
 
         if (!response.ok) {
@@ -365,7 +385,7 @@ export default function EmergencyHistoryPage() {
       isMounted = false;
       clearInterval(interval);
     };
-  }, [router]);
+ }, [router, handleUnauthorized]);
 
   // ==========================================
   // STATUS COLORS

@@ -9,6 +9,24 @@ interface RouteResult {
   coordinates: RouteCoordinate[] | null;
 }
 
+// Validate geographical coordinates
+export function isValidCoordinate(
+  latitude: number,
+  longitude: number
+): boolean {
+  return (
+    typeof latitude === "number" &&
+    typeof longitude === "number" &&
+    Number.isFinite(latitude) &&
+    Number.isFinite(longitude) &&
+    latitude >= -90 &&
+    latitude <= 90 &&
+    longitude >= -180 &&
+    longitude <= 180
+  );
+}
+
+// Calculate Haversine distance
 function calculateHaversineDistance(
   lat1: number,
   lon1: number,
@@ -39,6 +57,17 @@ export async function getRoadRoute(
   endLat: number,
   endLon: number
 ): Promise<RouteResult> {
+
+  // Validate all coordinates before routing
+  if (
+    !isValidCoordinate(startLat, startLon) ||
+    !isValidCoordinate(endLat, endLon)
+  ) {
+    throw new Error(
+      "Invalid GPS coordinates. Valid latitude and longitude are required."
+    );
+  }
+
   const fallbackDistance = calculateHaversineDistance(
     startLat,
     startLon,
@@ -96,6 +125,7 @@ export async function getRoadRoute(
 
       coordinates: routeCoordinates as RouteCoordinate[],
     };
+
   } catch (error) {
     console.error(
       "Road routing unavailable. Using fallback distance:",

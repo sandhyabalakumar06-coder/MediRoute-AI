@@ -87,8 +87,33 @@ router.put(
         });
       }
 
-      const { availableBeds, availableIcuBeds } = req.body;
+      const body = req.body;
 
+if (
+  !body ||
+  typeof body !== "object" ||
+  Array.isArray(body)
+) {
+  return res.status(400).json({
+    success: false,
+    message: "Invalid request body",
+  });
+}
+
+const allowedFields = ["availableBeds", "availableIcuBeds"];
+const receivedFields = Object.keys(body);
+
+if (
+  receivedFields.length !== allowedFields.length ||
+  !allowedFields.every((field) => receivedFields.includes(field))
+) {
+  return res.status(400).json({
+    success: false,
+    message: "Request must contain only availableBeds and availableIcuBeds",
+  });
+}
+
+const { availableBeds, availableIcuBeds } = body;
       // Validate input
       if (
         !Number.isInteger(availableBeds) ||

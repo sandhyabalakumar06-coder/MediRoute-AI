@@ -1,6 +1,7 @@
 ﻿"use client";
 
-import { useEffect, useMemo, useState, useCallback } from "react";
+import { useEffect, useMemo, useState, useCallback, useRef } from "react";
+import { useRouter } from "next/navigation";
 import { jsPDF } from "jspdf";
 import API_URL from "../lib/api";
 
@@ -145,7 +146,7 @@ strokeDasharray="4 4"
               fill={color}
             >
               <title>
-                {hospital.name}: {point.score}/100 â€”{" "}
+                {hospital.name}: {point.score}/100 —{" "}
                 {new Date(point.date).toLocaleString("en-IN")}
               </title>
             </circle>
@@ -161,7 +162,7 @@ strokeDasharray="4 4"
       fontSize="12"
       fill="#64748b"
     >
-      Older Records â†’ Latest Records
+      Older Records → Latest Records
     </text>
 
     <text
@@ -327,7 +328,7 @@ strokeDasharray="4 4"
       fontSize="12"
       fill="#64748b"
     >
-      Hospital Ranking (First â†’ Latest)
+      Hospital Ranking (First → Latest)
     </text>
   </svg>
 
@@ -423,7 +424,24 @@ return (
 }
 
 export default function RecommendationHistoryPage() {
-const [emergencyId, setEmergencyId] = useState("");
+    
+  const router = useRouter();
+
+  const unauthorizedHandled = useRef(false);
+
+  const handleUnauthorized = useCallback(() => {
+    if (unauthorizedHandled.current) return;
+
+    unauthorizedHandled.current = true;
+
+    localStorage.removeItem("mediroute_token");
+    localStorage.removeItem("mediroute_user");
+
+    router.replace("/login");
+  }, [router]);
+
+  const [emergencyId, setEmergencyId] = useState("");
+const lastLoadedUrlIdRef = useRef<string | null>(null);
 const [data, setData] = useState<HistoryResponse | null>(null);
 const [loading, setLoading] = useState(false);
 const [error, setError] = useState("");
@@ -436,13 +454,19 @@ const targetId = (id ?? emergencyId).trim();
     setError("Please enter an Emergency ID.");
     return;
   }
+  const uuidRegex =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+if (!uuidRegex.test(targetId)) {
+  setError("Invalid Emergency ID format. Please enter a valid UUID.");
+  return;
+}
   const token = localStorage.getItem("mediroute_token");
 
   if (!token) {
-    setError("Please login before viewing recommendation history.");
-    return;
-  }
+  handleUnauthorized();
+  return;
+}
 
   setEmergencyId(targetId);
   setLoading(true);
@@ -460,7 +484,10 @@ const targetId = (id ?? emergencyId).trim();
         },
       }
     );
-
+    if (response.status === 401) {
+  handleUnauthorized();
+  return;
+}
     const result = await response.json();
 
     if (!response.ok || !result.success) {
@@ -480,19 +507,22 @@ const targetId = (id ?? emergencyId).trim();
     setLoading(false);
   }
 },
-[emergencyId]
+[emergencyId, handleUnauthorized]
 
 );
 
 useEffect(() => {
-const params = new URLSearchParams(window.location.search);
-const urlEmergencyId = params.get("emergencyId");
+  const params = new URLSearchParams(window.location.search);
+  const urlEmergencyId = params.get("emergencyId");
 
-if (urlEmergencyId) {
-  setEmergencyId(urlEmergencyId);
-  loadHistory(urlEmergencyId);
-}
-
+  if (
+    urlEmergencyId &&
+    lastLoadedUrlIdRef.current !== urlEmergencyId
+  ) {
+    lastLoadedUrlIdRef.current = urlEmergencyId;
+    setEmergencyId(urlEmergencyId);
+    loadHistory(urlEmergencyId);
+  }
 }, [loadHistory]);
 
 const history = useMemo(
@@ -739,7 +769,7 @@ MediRoute AI
             onClick={downloadPDF}
             className="rounded-xl bg-green-600 px-6 py-3 font-semibold text-white shadow transition hover:bg-green-700"
           >
-            ðŸ“„ Download PDF Report
+            📄 Download PDF Report
           </button>
         </div>
 

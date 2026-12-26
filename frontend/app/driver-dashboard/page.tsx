@@ -37,7 +37,21 @@ interface Assignment {
 
 export default function DriverDashboard() {
   const router = useRouter();
+ const unauthorizedHandled = useRef(false);
 
+const handleUnauthorized = useCallback(() => {
+  if (unauthorizedHandled.current) return;
+
+  unauthorizedHandled.current = true;
+
+  localStorage.removeItem("mediroute_token");
+  localStorage.removeItem("mediroute_user");
+
+  trackingRef.current = false;
+  setTrackingEnabled(false);
+
+  router.replace("/login");
+}, [router]);
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
@@ -63,11 +77,10 @@ export default function DriverDashboard() {
   // Fetch driver assignments
   const fetchAssignments = useCallback(async () => {
     const token = getToken();
-
-    if (!token) {
-      router.replace("/login");
-      return;
-    }
+if (!token) {
+  handleUnauthorized();
+  return;
+}
 
     try {
       const response = await fetch(`${API_URL}/driver/my-assignments`, {
@@ -79,13 +92,15 @@ export default function DriverDashboard() {
 
       const data = await response.json();
 
-      if (response.status === 401 || response.status === 403) {
-        localStorage.removeItem("mediroute_token");
-        localStorage.removeItem("mediroute_user");
-        router.replace("/login");
-        return;
-      }
+      if (response.status === 401) {
+  handleUnauthorized();
+  return;
+}
 
+if (response.status === 403) {
+  setError(data.message || "Driver access required.");
+  return;
+}
       if (!response.ok || !data.success) {
         throw new Error(data.message || "Unable to fetch assignments");
       }
@@ -99,7 +114,7 @@ export default function DriverDashboard() {
     } finally {
       setLoading(false);
     }
-  }, [router]);
+  }, [handleUnauthorized]);
 
   useEffect(() => {
     fetchAssignments();
@@ -115,8 +130,9 @@ export default function DriverDashboard() {
       const token = getToken();
 
       if (!token) {
-        return;
-      }
+  handleUnauthorized();
+  return;
+}
 
       const response = await fetch(`${API_URL}/driver/location`, {
         method: "PATCH",
@@ -131,12 +147,19 @@ export default function DriverDashboard() {
       });
 
       const data = await response.json();
+     if (response.status === 401) {
+  handleUnauthorized();
+  return;
+}
 
+if (response.status === 403) {
+  throw new Error(data.message || "Driver access required.");
+}
       if (!response.ok || !data.success) {
         throw new Error(data.message || "GPS update failed");
       }
     },
-    []
+    [handleUnauthorized]
   );
 
   // Read GPS and update backend
@@ -259,9 +282,9 @@ export default function DriverDashboard() {
     const token = getToken();
 
     if (!token) {
-      router.replace("/login");
-      return;
-    }
+  handleUnauthorized();
+  return;
+}
 
     const confirmed = window.confirm(
       action === "pickup"
@@ -288,7 +311,14 @@ export default function DriverDashboard() {
       );
 
       const data = await response.json();
+      if (response.status === 401) {
+  handleUnauthorized();
+  return;
+}
 
+if (response.status === 403) {
+  throw new Error(data.message || "Driver access required.");
+}
       if (!response.ok || !data.success) {
         throw new Error(data.message || "Unable to update emergency");
       }
@@ -473,7 +503,11 @@ export default function DriverDashboard() {
               </button>
             )}
           </div>
-
+          {assignments.length === 0 && (
+  <p className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+    GPS tracking will be available when an emergency is assigned to your ambulance.
+  </p>
+)}
           <p className="mt-4 text-xs text-gray-500">
             GPS updates are sent to the MediRoute backend every 5 seconds
             while tracking is active. Keep this dashboard open.

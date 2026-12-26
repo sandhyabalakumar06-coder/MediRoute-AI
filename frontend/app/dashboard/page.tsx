@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import NotificationPermission from "../NotificationPermission";
 import NotificationBell from "../components/NotificationBell";
@@ -17,16 +17,32 @@ interface User {
 export default function DashboardPage() {
   const router = useRouter();
 
+  const unauthorizedHandled = useRef(false);
+
+  const handleUnauthorized = useCallback(() => {
+    if (unauthorizedHandled.current) return;
+
+    unauthorizedHandled.current = true;
+
+    localStorage.removeItem("mediroute_token");
+    localStorage.removeItem("mediroute_user");
+
+    router.replace("/login");
+  }, [router]);
+
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [profileError, setProfileError] = useState("");
   const [latestEmergencyId, setLatestEmergencyId] = useState("");
 
   useEffect(() => {
+    let isMounted = true;
+
     const fetchProfile = async () => {
       const token = localStorage.getItem("mediroute_token");
 
       if (!token) {
-        router.replace("/login");
+        handleUnauthorized();
         return;
       }
 
@@ -36,18 +52,35 @@ export default function DashboardPage() {
           headers: {
             Authorization: `Bearer ${token}`,
           },
+          cache: "no-store",
         });
 
-        const data = await response.json();
-
-        if (!response.ok) {
-          localStorage.removeItem("mediroute_token");
-          localStorage.removeItem("mediroute_user");
-          router.replace("/login");
+        if (response.status === 401) {
+          handleUnauthorized();
           return;
         }
 
-        const currentUser: User = data.user;
+        if (response.status === 403) {
+          throw new Error("You do not have permission to access this dashboard.");
+        }
+
+        if (!response.ok) {
+          throw new Error("Unable to verify your account.");
+        }
+
+        const data = await response.json();
+        const currentUser: User | undefined = data?.user;
+
+        if (
+          !currentUser ||
+          typeof currentUser.role !== "string" ||
+          typeof currentUser.id !== "string"
+        ) {
+          handleUnauthorized();
+          return;
+        }
+
+        // Redirect users to their respective dashboards.
 
         if (currentUser.role === "AMBULANCE_DRIVER") {
           router.replace("/driver-dashboard");
@@ -64,45 +97,97 @@ export default function DashboardPage() {
           return;
         }
 
+        // Only PATIENT and FAMILY can access this dashboard.
+
+        const allowedRoles = ["PATIENT", "FAMILY"];
+
+        if (!allowedRoles.includes(currentUser.role)) {
+          handleUnauthorized();
+          return;
+        }
+
+        if (!isMounted) return;
+
         setUser(currentUser);
+
+        // Fetch the patient's emergency history.
 
         try {
           const emergencyResponse = await fetch(
             `${API_URL}/emergency/my-requests`,
             {
+              method: "GET",
               headers: {
                 Authorization: `Bearer ${token}`,
               },
+              cache: "no-store",
             }
           );
 
+          if (emergencyResponse.status === 401) {
+            handleUnauthorized();
+            return;
+          }
+
+          if (emergencyResponse.status === 403) {
+            console.error("You do not have permission to view emergency history.");
+            return;
+          }
+
+          if (!emergencyResponse.ok) {
+            console.error(
+              "Emergency history request failed:",
+              emergencyResponse.status
+            );
+            return;
+          }
+
           const emergencyData = await emergencyResponse.json();
 
-          if (emergencyResponse.ok) {
-            const requests = emergencyData.emergencies || [];
+          if (!isMounted) return;
 
-            if (requests.length > 0) {
-              setLatestEmergencyId(requests[0].id);
-            }
+          const requests = Array.isArray(emergencyData?.emergencies)
+            ? emergencyData.emergencies
+            : [];
+
+          if (requests.length > 0 && requests[0]?.id) {
+            setLatestEmergencyId(requests[0].id);
           }
         } catch (error) {
           console.error("Emergency history loading failed:", error);
         }
       } catch (error) {
         console.error("Profile Error:", error);
+
+        if (isMounted) {
+          setProfileError(
+            "Unable to connect to the server. Please check your internet connection and try again."
+          );
+        }
       } finally {
-        setLoading(false);
+        if (isMounted) {
+          setLoading(false);
+        }
       }
     };
 
     fetchProfile();
-  }, [router]);
+
+    return () => {
+      isMounted = false;
+    };
+  }, [router, handleUnauthorized]);
+
+  // Secure logout.
 
   const handleLogout = () => {
     localStorage.removeItem("mediroute_token");
     localStorage.removeItem("mediroute_user");
+
     router.replace("/login");
   };
+
+  // Open recommendation history.
 
   const openRecommendationHistory = () => {
     if (!latestEmergencyId) {
@@ -119,6 +204,8 @@ export default function DashboardPage() {
     );
   };
 
+  // Loading screen.
+
   if (loading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-blue-50">
@@ -129,12 +216,31 @@ export default function DashboardPage() {
     );
   }
 
+  // Error screen with retry.
+
   if (!user) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-blue-50">
-        <p className="text-gray-700">
-          Unable to load your profile. Please login again.
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-blue-50 px-5">
+        <p className="max-w-md text-center text-gray-700">
+          {profileError ||
+            "Unable to load your profile. Please login again."}
         </p>
+
+        {profileError ? (
+          <button
+            onClick={() => window.location.reload()}
+            className="rounded-lg bg-blue-600 px-5 py-2 font-semibold text-white hover:bg-blue-700"
+          >
+            Retry
+          </button>
+        ) : (
+          <button
+            onClick={() => router.replace("/login")}
+            className="rounded-lg bg-blue-600 px-5 py-2 font-semibold text-white hover:bg-blue-700"
+          >
+            Go to Login
+          </button>
+        )}
       </div>
     );
   }
@@ -215,6 +321,7 @@ export default function DashboardPage() {
           </h3>
 
           <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+
             {/* Find Hospitals */}
 
             <div className="rounded-xl border bg-white p-6 shadow-sm">

@@ -1,6 +1,6 @@
-"use client";
+﻿"use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import API_URL from "../lib/api";
 
@@ -37,8 +37,8 @@ interface HospitalRecommendation {
   estimatedTravelTimeMinutes?: number | null;
   routingMethod?: "OSRM" | "HAVERSINE_FALLBACK";
   severity: string;
-  availableBeds: number;
-  availableIcuBeds: number;
+  availableBeds: number | null;
+  availableIcuBeds: number | null;
   verifiedAvailableBeds?: number | null;
   verifiedAvailableIcuBeds?: number | null;
   availabilityStatus: string;
@@ -111,6 +111,14 @@ export default function FindHospitalPage() {
   const [notice, setNotice] = useState("");
   const [matchingNote, setMatchingNote] = useState("");
 
+  // AUTHENTICATION HANDLER
+
+  const handleUnauthorized = useCallback(() => {
+  localStorage.removeItem("mediroute_token");
+  localStorage.removeItem("mediroute_user");
+  router.replace("/login");
+}, [router]);
+
   // HOSPITAL COMPARISON
 
   const [selectedForComparison, setSelectedForComparison] =
@@ -138,6 +146,8 @@ export default function FindHospitalPage() {
   // LOAD EMERGENCY HISTORY
 
   useEffect(() => {
+    let isActive = true;
+
     const loadEmergencies = async () => {
       const authToken = localStorage.getItem("mediroute_token");
 
@@ -150,13 +160,19 @@ export default function FindHospitalPage() {
         const response = await fetch(
           `${API_URL}/emergency/my-requests`,
           {
+            cache: "no-store",
             headers: {
               Authorization: `Bearer ${authToken}`,
             },
           }
         );
 
-        const data = await response.json();
+        if (response.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+
+        const data = await response.json().catch(() => ({}));
 
         if (!response.ok) {
           throw new Error(
@@ -164,7 +180,11 @@ export default function FindHospitalPage() {
           );
         }
 
-        const requests: Emergency[] = data.emergencies || [];
+        if (!isActive) return;
+
+        const requests: Emergency[] = Array.isArray(data.emergencies)
+          ? data.emergencies
+          : [];
 
         setEmergencies(requests);
 
@@ -176,18 +196,26 @@ export default function FindHospitalPage() {
           );
         }
       } catch (err) {
+        if (!isActive) return;
+
         setError(
           err instanceof Error
             ? err.message
             : "Unable to load emergencies"
         );
       } finally {
-        setLoading(false);
+        if (isActive) {
+          setLoading(false);
+        }
       }
     };
 
     loadEmergencies();
-  }, [router]);
+
+    return () => {
+      isActive = false;
+    };
+  }, [router, handleUnauthorized]);
 
   // FIND HOSPITALS
 
@@ -218,13 +246,19 @@ export default function FindHospitalPage() {
         )}`,
         {
           method: "GET",
+          cache: "no-store",
           headers: {
             Authorization: `Bearer ${authToken}`,
           },
         }
       );
 
-      const data = await response.json();
+      if (response.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+
+      const data = await response.json().catch(() => ({}));
 
       if (!response.ok) {
         throw new Error(
@@ -233,7 +267,9 @@ export default function FindHospitalPage() {
       }
 
       const results: HospitalRecommendation[] =
-        data.recommendations || [];
+        Array.isArray(data.recommendations)
+          ? data.recommendations
+          : [];
 
       setRecommendations(results);
       setMatchingNote(data.note || "");
@@ -298,6 +334,7 @@ export default function FindHospitalPage() {
       const authToken = localStorage.getItem("mediroute_token");
 
       if (!authToken) {
+        handleUnauthorized();
         return;
       }
 
@@ -310,11 +347,17 @@ export default function FindHospitalPage() {
           )}`,
           {
             method: "GET",
+            cache: "no-store",
             headers: {
               Authorization: `Bearer ${authToken}`,
             },
           }
         );
+
+        if (response.status === 401) {
+          handleUnauthorized();
+          return;
+        }
 
         if (!response.ok || !isActive) {
           return;
@@ -323,7 +366,9 @@ export default function FindHospitalPage() {
         const data = await response.json();
 
         const updatedResults: HospitalRecommendation[] =
-          data.recommendations || [];
+          Array.isArray(data.recommendations)
+            ? data.recommendations
+            : [];
 
         const getSnapshot = (
           hospitals: HospitalRecommendation[]
@@ -358,7 +403,7 @@ export default function FindHospitalPage() {
 
           if (hasChanged) {
             setNotice(
-              "🏥 Hospital availability changed. Recommendations refreshed automatically!"
+              " Hospital availability changed. Recommendations refreshed automatically!"
             );
           }
 
@@ -387,8 +432,7 @@ export default function FindHospitalPage() {
       isActive = false;
       clearInterval(interval);
     };
-  }, [selectedEmergency, recommendations.length]);
-
+ }, [selectedEmergency, recommendations.length, handleUnauthorized]);
   // RESET FILTERS
 
   const resetFilters = () => {
@@ -571,10 +615,10 @@ export default function FindHospitalPage() {
 
     if (confidence === "VERIFIED_CURRENT") {
       return {
-        title: "Verified – Recently Updated",
+        title: "Verified  Recently Updated",
         description:
           "Hospital staff recently confirmed the recorded bed availability.",
-        icon: "✓",
+        icon: "",
         className: "border-green-300 bg-green-50 text-green-800",
         badgeClass: "bg-green-100 text-green-800",
       };
@@ -585,7 +629,7 @@ export default function FindHospitalPage() {
         title: "Verification Expired",
         description:
           "The last bed availability verification is older than the permitted validity period.",
-        icon: "⚠",
+        icon: " ",
         className: "border-yellow-300 bg-yellow-50 text-yellow-900",
         badgeClass: "bg-yellow-100 text-yellow-900",
       };
@@ -596,7 +640,7 @@ export default function FindHospitalPage() {
         title: "Availability Marked Unavailable",
         description:
           "Hospital staff marked bed availability as unavailable.",
-        icon: "✕",
+        icon: "",
         className: "border-red-300 bg-red-50 text-red-800",
         badgeClass: "bg-red-100 text-red-800",
       };
@@ -606,27 +650,13 @@ export default function FindHospitalPage() {
       title: "Not Yet Verified",
       description:
         "The hospital has not recently confirmed its bed availability.",
-      icon: "○",
+      icon: "",
       className: "border-gray-300 bg-gray-50 text-gray-700",
       badgeClass: "bg-gray-200 text-gray-700",
     };
   };
 
-  // VERIFIED STAFF NAME
-
-  const getVerifierName = (
-    hospital: HospitalRecommendation
-  ) => {
-    const verifier = hospital.availabilityVerifiedBy;
-
-    if (typeof verifier === "string") return verifier;
-
-    if (verifier && typeof verifier === "object") {
-      return verifier.name || "Hospital Staff";
-    }
-
-    return "Not available";
-  };
+ 
 
   // GOOGLE MAPS LINK
 
@@ -956,7 +986,7 @@ export default function FindHospitalPage() {
         {!loading && emergencies.length > 0 && (
           <section className="mb-8 rounded-2xl bg-white p-6 shadow">
             <h2 className="text-xl font-bold">
-              🚨 Select Emergency Request
+              Select Emergency Request
             </h2>
 
             <p className="mt-2 text-sm text-gray-500">
@@ -977,12 +1007,13 @@ export default function FindHospitalPage() {
               }}
               className="mt-5 w-full rounded-lg border border-gray-300 bg-white p-3 outline-none focus:border-blue-500"
             >
+              <option value="">-- Select an Emergency Request --</option>
               {emergencies.map((emergency) => (
                 <option key={emergency.id} value={emergency.id}>
                   {new Date(emergency.createdAt).toLocaleString()}
-                  {" — "}
+                  {"  "}
                   {emergency.severity || "UNASSESSED"}
-                  {" — "}
+                  {"  "}
                   {emergency.symptoms || "No symptoms"}
                 </option>
               ))}
@@ -995,7 +1026,7 @@ export default function FindHospitalPage() {
             >
               {matchingLoading
                 ? "Finding Suitable Hospitals..."
-                : "🔍 Find Suitable Hospitals"}
+                : " Find Suitable Hospitals"}
             </button>
           </section>
         )}
@@ -1046,7 +1077,7 @@ export default function FindHospitalPage() {
                 </p>
 
                 <h3 className="mt-2 text-2xl font-bold">
-                  📊 Hospital Recommendation Analytics
+                    Hospital Recommendation Analytics
                 </h3>
 
                 <p className="mt-2 text-sm text-indigo-100">
@@ -1061,7 +1092,7 @@ export default function FindHospitalPage() {
 
                 <div>
                   <h4 className="mb-4 text-lg font-bold">
-                    📌 Recommendation Overview
+                     Recommendation Overview
                   </h4>
 
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -1113,7 +1144,7 @@ export default function FindHospitalPage() {
 
                 <div className="rounded-xl border border-gray-200 p-5">
                   <h4 className="text-lg font-bold">
-                    🏆 Hospital Score Comparison
+                      Hospital Score Comparison
                   </h4>
 
                   <p className="mt-1 text-sm text-gray-500">
@@ -1153,10 +1184,10 @@ export default function FindHospitalPage() {
                   </div>
 
                   <div className="mt-5 flex flex-wrap gap-4 text-xs text-gray-600">
-                    <span>🟢 75–100 Strong</span>
-                    <span>🔵 50–74 Moderate</span>
-                    <span>🟠 30–49 Limited</span>
-                    <span>🔴 Below 30 Low</span>
+                    <span> 75 Strong</span>
+                    <span> 50 Moderate</span>
+                    <span>  30 Limited</span>
+                    <span> Below 30 Low</span>
                   </div>
                 </div>
 
@@ -1164,7 +1195,7 @@ export default function FindHospitalPage() {
 
                 <div className="rounded-xl border border-gray-200 p-5">
                   <h4 className="text-lg font-bold">
-                    🛣️ Hospital Distance Comparison
+                     Hospital Distance Comparison
                   </h4>
 
                   <p className="mt-1 text-sm text-gray-500">
@@ -1221,7 +1252,7 @@ export default function FindHospitalPage() {
 
                 <div className="rounded-xl border border-gray-200 p-5">
                   <h4 className="text-lg font-bold">
-                    🧩 Score Contribution Analysis
+                     Score Contribution Analysis
                   </h4>
 
                   <p className="mt-1 text-sm text-gray-500">
@@ -1278,7 +1309,7 @@ export default function FindHospitalPage() {
 
                 <div className="rounded-xl border border-gray-200 p-5">
                   <h4 className="mb-5 text-lg font-bold">
-                    🏥 Bed Verification Statistics
+                     Bed Verification Statistics
                   </h4>
 
                   {[
@@ -1344,7 +1375,7 @@ export default function FindHospitalPage() {
 
                 <div className="rounded-xl border border-gray-200 p-5">
                   <h4 className="text-lg font-bold">
-                    🗺️ Routing Method Statistics
+                     Routing Method Statistics
                   </h4>
 
                   <p className="mt-1 text-sm text-gray-500">
@@ -1399,7 +1430,7 @@ export default function FindHospitalPage() {
                     MEDIROUTE SMART FILTERS
                   </p>
                   <h3 className="mt-1 text-xl font-bold text-gray-900">
-                    🔎 Filter Hospital Recommendations
+                     Filter Hospital Recommendations
                   </h3>
                   <p className="mt-1 text-sm text-gray-500">
                     Narrow down the displayed hospitals using recorded information.
@@ -1411,7 +1442,7 @@ export default function FindHospitalPage() {
                   onClick={resetFilters}
                   className="rounded-lg border border-red-300 px-4 py-2 text-sm font-semibold text-red-700 hover:bg-red-50"
                 >
-                  ↻ Reset Filters
+                   Reset Filters
                 </button>
               </div>
 
@@ -1564,7 +1595,7 @@ export default function FindHospitalPage() {
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h3 className="text-xl font-bold text-blue-900">
-                      ⚖️ Hospital Comparison
+                       Hospital Comparison
                     </h3>
                     <p className="mt-1 text-sm text-blue-800">
                       Select up to 3 hospitals below to compare their recorded information side by side.
@@ -1579,7 +1610,7 @@ export default function FindHospitalPage() {
 
               {selectedHospitals.length === 0 ? (
                 <div className="p-8 text-center">
-                  <p className="text-4xl">🏥</p>
+                  <p className="text-4xl"></p>
                   <p className="mt-3 font-semibold text-gray-800">
                     No hospitals selected yet
                   </p>
@@ -1641,8 +1672,8 @@ export default function FindHospitalPage() {
                             label: "Emergency Department",
                             value: (h: HospitalRecommendation) =>
                               h.emergencyDepartment
-                                ? "✓ Recorded"
-                                : "✕ Not recorded",
+                                ? " Recorded"
+                                : " Not recorded",
                           },
                           {
                             label: "Verified General Beds",
@@ -1663,29 +1694,29 @@ export default function FindHospitalPage() {
                             label: "Cardiology",
                             value: (h: HospitalRecommendation) =>
                               h.capabilities.cardiology
-                                ? "✓ Recorded"
-                                : "✕ Not recorded",
+                                ? " Recorded"
+                                : " Not recorded",
                           },
                           {
                             label: "Neurology",
                             value: (h: HospitalRecommendation) =>
                               h.capabilities.neurology
-                                ? "✓ Recorded"
-                                : "✕ Not recorded",
+                                ? " Recorded"
+                                : " Not recorded",
                           },
                           {
                             label: "Orthopedics",
                             value: (h: HospitalRecommendation) =>
                               h.capabilities.orthopedics
-                                ? "✓ Recorded"
-                                : "✕ Not recorded",
+                                ? " Recorded"
+                                : " Not recorded",
                           },
                           {
                             label: "Trauma Care",
                             value: (h: HospitalRecommendation) =>
                               h.capabilities.traumaCare
-                                ? "✓ Recorded"
-                                : "✕ Not recorded",
+                                ? " Recorded"
+                                : " Not recorded",
                           },
                         ].map((row, index) => (
                           <tr
@@ -1730,7 +1761,7 @@ export default function FindHospitalPage() {
 
             {filteredRecommendations.length === 0 ? (
               <div className="rounded-2xl border border-orange-200 bg-orange-50 p-8 text-center">
-                <p className="text-4xl">🔎</p>
+                <p className="text-4xl"></p>
                 <h3 className="mt-3 text-xl font-bold text-orange-900">
                   No Hospitals Match These Filters
                 </h3>
@@ -1787,7 +1818,7 @@ export default function FindHospitalPage() {
 
                             {originalIndex === 0 && (
                               <span className="rounded-full bg-green-100 px-3 py-1 text-xs font-bold text-green-800">
-                                🏆 Best Match
+                                  Best Match
                               </span>
                             )}
 
@@ -1811,7 +1842,7 @@ export default function FindHospitalPage() {
                           </h3>
 
                           <p className="mt-1 text-sm text-gray-500">
-                            📍 {hospital.address}, {hospital.city}
+                             {hospital.address}, {hospital.city}
                           </p>
                         </div>
 
@@ -1844,8 +1875,8 @@ export default function FindHospitalPage() {
                           />
                           <span className="font-semibold text-blue-900">
                             {isSelected
-                              ? "✓ Selected for Comparison"
-                              : "⚖️ Compare this Hospital"}
+                              ? " Selected for Comparison"
+                              : " Compare this Hospital"}
                           </span>
                         </label>
 
@@ -1853,7 +1884,7 @@ export default function FindHospitalPage() {
 
                         <div className="rounded-xl border border-blue-200 bg-blue-50 p-4">
                           <h4 className="font-bold text-blue-900">
-                            🤖 Recommendation Summary
+                             Recommendation Summary
                           </h4>
                           <p className="mt-2 text-sm text-blue-900">
                             {matchCategory.description}
@@ -1870,7 +1901,7 @@ export default function FindHospitalPage() {
                         <section className="overflow-hidden rounded-2xl border border-indigo-200 shadow-sm">
                           <div className="bg-indigo-50 p-5">
                             <h4 className="text-lg font-bold text-indigo-900">
-                              🧠 Hospital Recommendation Insights
+                                Hospital Recommendation Insights
                             </h4>
                             <p className="mt-1 text-sm text-indigo-800">
                               Understand the recorded factors behind this hospital&apos;s score and ranking.
@@ -1880,7 +1911,7 @@ export default function FindHospitalPage() {
                           <div className="space-y-5 p-5">
                             <div className="rounded-xl border border-green-200 bg-green-50 p-4">
                               <h5 className="font-bold text-green-900">
-                                🟢 Positive Factors
+                                 Positive Factors
                               </h5>
                               <p className="mt-1 text-xs text-green-800">
                                 Factors that contributed points to this hospital&apos;s score.
@@ -1894,7 +1925,7 @@ export default function FindHospitalPage() {
                                       className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white p-3"
                                     >
                                       <span className="text-sm font-medium">
-                                        ✓ {factor.name}
+                                         {factor.name}
                                       </span>
                                       <span className="rounded-full bg-green-100 px-3 py-1 text-sm font-bold text-green-800">
                                         +{factor.earned} / {factor.maximum}
@@ -1911,7 +1942,7 @@ export default function FindHospitalPage() {
 
                             <div className="rounded-xl border border-red-200 bg-red-50 p-4">
                               <h5 className="font-bold text-red-900">
-                                🔴 Score Reduction Factors
+                                 Score Reduction Factors
                               </h5>
                               <p className="mt-1 text-xs text-red-800">
                                 Available points that this hospital did not earn under the current scoring rules.
@@ -1942,7 +1973,7 @@ export default function FindHospitalPage() {
 
                             <div className="rounded-xl border border-yellow-200 bg-yellow-50 p-4">
                               <h5 className="font-bold text-yellow-900">
-                                🟡 Missing / Unverified Information
+                                 Missing / Unverified Information
                               </h5>
 
                               {insights.missingInformation.length > 0 ? (
@@ -1953,7 +1984,7 @@ export default function FindHospitalPage() {
                                         key={i}
                                         className="rounded-lg bg-white p-3 text-sm text-yellow-900"
                                       >
-                                        ⚠ {information}
+                                          {information}
                                       </li>
                                     )
                                   )}
@@ -1967,7 +1998,7 @@ export default function FindHospitalPage() {
 
                             <div className="rounded-xl border border-purple-200 bg-purple-50 p-4">
                               <h5 className="font-bold text-purple-900">
-                                🏆 Ranking Explanation
+                                  Ranking Explanation
                               </h5>
                               <p className="mt-2 text-sm leading-6 text-purple-900">
                                 {insights.rankingExplanation}
@@ -1991,7 +2022,7 @@ export default function FindHospitalPage() {
 
                         <div>
                           <h4 className="mb-3 font-bold">
-                            🛣️ Road Route Information
+                             Road Route Information
                           </h4>
 
                           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -2044,7 +2075,7 @@ export default function FindHospitalPage() {
                           <div className="flex flex-wrap items-center justify-between gap-3">
                             <div>
                               <h4 className="text-lg font-bold">
-                                🏥 Hospital Bed Verification
+                                 Hospital Bed Verification
                               </h4>
                               <p className="mt-2 font-semibold">
                                 {availability.icon} {availability.title}
@@ -2077,7 +2108,7 @@ export default function FindHospitalPage() {
                                 {isCurrentlyVerified &&
                                 hospital.verifiedAvailableBeds != null
                                   ? hospital.verifiedAvailableBeds
-                                  : "—"}
+                                  : ""}
                               </p>
                             </div>
 
@@ -2089,7 +2120,7 @@ export default function FindHospitalPage() {
                                 {isCurrentlyVerified &&
                                 hospital.verifiedAvailableIcuBeds != null
                                   ? hospital.verifiedAvailableIcuBeds
-                                  : "—"}
+                                  : ""}
                               </p>
                             </div>
                           </div>
@@ -2109,7 +2140,9 @@ export default function FindHospitalPage() {
                             <div>
                               <p className="font-semibold">Verified By</p>
                               <p className="mt-1">
-                                {getVerifierName(hospital)}
+                                {hospital.availabilityVerifiedBy
+                                  ? "Hospital Staff"
+                                  : "Not available"}
                               </p>
                             </div>
 
@@ -2147,7 +2180,7 @@ export default function FindHospitalPage() {
                               Recorded General Beds
                             </p>
                             <p className="mt-2 text-xl font-bold text-green-800">
-                              {hospital.availableBeds}
+                              {hospital.verifiedAvailableBeds ?? "Not currently verified"}
                             </p>
                           </div>
 
@@ -2156,7 +2189,7 @@ export default function FindHospitalPage() {
                               Recorded ICU Beds
                             </p>
                             <p className="mt-2 text-xl font-bold text-purple-800">
-                              {hospital.availableIcuBeds}
+                              {hospital.verifiedAvailableIcuBeds ?? "Not currently verified"}
                             </p>
                           </div>
 
@@ -2180,8 +2213,8 @@ export default function FindHospitalPage() {
                           </h4>
                           <p className="mt-2 text-sm">
                             {hospital.emergencyCapable
-                              ? "✓ Emergency capability is recorded for this hospital."
-                              : "⚠ Emergency capability is not recorded for this hospital."}
+                              ? " Emergency capability is recorded for this hospital."
+                              : "  Emergency capability is not recorded for this hospital."}
                           </p>
                         </div>
 
@@ -2203,7 +2236,7 @@ export default function FindHospitalPage() {
                                       : "bg-gray-100 text-gray-500"
                                   }`}
                                 >
-                                  {available ? "✓" : "✕"}{" "}
+                                  {available ? "" : ""}{" "}
                                   {name.replace(/([A-Z])/g, " $1")}
                                 </span>
                               )
@@ -2214,7 +2247,7 @@ export default function FindHospitalPage() {
                             <p className="mt-3 text-sm">
                               Required Specialty:{" "}
                               <strong>{hospital.matchedSpecialty}</strong>
-                              {" — "}
+                              {"  "}
                               <span
                                 className={
                                   hospital.specialistAvailable
@@ -2281,7 +2314,7 @@ export default function FindHospitalPage() {
 
                         <div className="rounded-xl border border-green-200 bg-green-50 p-4">
                           <h4 className="font-bold text-green-900">
-                            ✓ Why This Hospital Was Recommended
+                             Why This Hospital Was Recommended
                           </h4>
 
                           {hospital.reasons.length > 0 ? (
@@ -2291,7 +2324,7 @@ export default function FindHospitalPage() {
                                   key={i}
                                   className="text-sm text-green-900"
                                 >
-                                  • {reason}
+                                   {reason}
                                 </li>
                               ))}
                             </ul>
@@ -2307,7 +2340,7 @@ export default function FindHospitalPage() {
                         {hospital.warnings.length > 0 && (
                           <div className="rounded-xl border border-orange-200 bg-orange-50 p-4">
                             <h4 className="font-bold text-orange-900">
-                              ⚠ Important Warnings
+                                Important Warnings
                             </h4>
                             <ul className="mt-3 space-y-2">
                               {hospital.warnings.map((warning, i) => (
@@ -2315,7 +2348,7 @@ export default function FindHospitalPage() {
                                   key={i}
                                   className="text-sm text-orange-900"
                                 >
-                                  • {warning}
+                                   {warning}
                                 </li>
                               ))}
                             </ul>
@@ -2330,7 +2363,7 @@ export default function FindHospitalPage() {
                           rel="noopener noreferrer"
                           className="block rounded-xl border border-blue-600 py-3 text-center font-semibold text-blue-700 hover:bg-blue-50"
                         >
-                          📍 View Hospital on Google Maps
+                           View Hospital on Google Maps
                         </a>
                       </div>
                     </div>
@@ -2370,3 +2403,5 @@ export default function FindHospitalPage() {
     </main>
   );
 }
+
+

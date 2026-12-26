@@ -56,6 +56,18 @@ interface AmbulanceLocation {
 
 export default function LiveTrackingPage() {
   const router = useRouter();
+    const unauthorizedHandled = useRef(false);
+
+  const handleUnauthorized = useCallback(() => {
+    if (unauthorizedHandled.current) return;
+
+    unauthorizedHandled.current = true;
+
+    localStorage.removeItem("mediroute_token");
+    localStorage.removeItem("mediroute_user");
+
+    router.replace("/login");
+  }, [router]);
 
   const [emergencies, setEmergencies] = useState<Emergency[]>([]);
   const [routes, setRoutes] = useState<Record<string, RouteInfo>>({});
@@ -86,7 +98,10 @@ export default function LiveTrackingPage() {
           },
         }
       );
-
+      if (response.status === 401) {
+  handleUnauthorized();
+  return;
+}
       const data = await response.json();
 
       if (!response.ok) {
@@ -133,7 +148,10 @@ export default function LiveTrackingPage() {
                 },
               }
             );
-
+            if (routeResponse.status === 401) {
+  handleUnauthorized();
+  return;
+}
             const routeData = await routeResponse.json();
 
             if (routeResponse.ok && routeData.success) {
@@ -159,7 +177,10 @@ export default function LiveTrackingPage() {
               },
             }
           );
-
+          if (gpsResponse.status === 401) {
+  handleUnauthorized();
+  return;
+}
           const gpsData = await gpsResponse.json();
 
           if (gpsResponse.ok && gpsData.success) {
@@ -200,7 +221,7 @@ export default function LiveTrackingPage() {
     } finally {
       setLoading(false);
     }
-  }, [router]);
+  }, [router, handleUnauthorized]);
 
   useEffect(() => {
     const token = localStorage.getItem("mediroute_token");

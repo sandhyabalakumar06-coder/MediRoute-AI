@@ -75,7 +75,10 @@ export default function NotificationPermission() {
             "Content-Type": "application/json",
             Authorization: `Bearer ${token}`,
           },
-          body: JSON.stringify(subscription.toJSON()),
+          body: JSON.stringify({
+  endpoint: subscription.endpoint,
+  keys: subscription.toJSON().keys,
+}),
         }
       );
 

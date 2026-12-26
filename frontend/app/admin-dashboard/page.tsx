@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import NotificationPermission from "../NotificationPermission";
 import NotificationBell from "../components/NotificationBell";
@@ -32,6 +32,7 @@ pending: number;
 users: {
 drivers: number;
 hospitalStaff: number;
+pendingRegistrations?: number;
 };
 
 hospitalResponses: {
@@ -78,6 +79,19 @@ longitude: number;
 isAvailable: boolean;
 }
 
+interface RegistrationRequest {
+id: string;
+name: string;
+email: string | null;
+phone: string;
+role: "HOSPITAL_STAFF" | "AMBULANCE_DRIVER";
+createdAt: string;
+hospital?: {
+name: string;
+city?: string;
+} | null;
+}
+
 interface DashboardData {
 statistics: Statistics;
 recentEmergencies: Emergency[];
@@ -86,19 +100,38 @@ ambulances: Ambulance[];
 
 export default function AdminDashboard() {
 const router = useRouter();
+const unauthorizedHandled = useRef(false);
 
 const [data, setData] = useState<DashboardData | null>(null);
 const [loading, setLoading] = useState(true);
 const [error, setError] = useState("");
 const [lastUpdated, setLastUpdated] = useState("");
 
-const [selectedAmbulances, setSelectedAmbulances] = useState<
-  Record<string, string>
->({});
+const [selectedAmbulances, setSelectedAmbulances] = useState<Record<string, string>>({});
 
 const [assigningId, setAssigningId] = useState("");
 const [assignmentMessage, setAssignmentMessage] = useState("");
 const [assignmentError, setAssignmentError] = useState("");
+
+// Registration approval states
+const [registrationRequests, setRegistrationRequests] = useState<RegistrationRequest[]>([]);
+const [registrationLoading, setRegistrationLoading] = useState(true);
+const [processingRequestId, setProcessingRequestId] = useState("");
+const [registrationMessage, setRegistrationMessage] = useState("");
+const [registrationError, setRegistrationError] = useState("");
+
+// Handle unauthorized access
+const handleUnauthorized = useCallback(() => {
+if (unauthorizedHandled.current) return;
+
+unauthorizedHandled.current = true;
+
+localStorage.removeItem("mediroute_token");
+localStorage.removeItem("mediroute_user");
+
+router.replace("/login");
+
+}, [router]);
 
 // Fetch dashboard
 const fetchDashboard = useCallback(async () => {
@@ -106,7 +139,7 @@ try {
 const token = localStorage.getItem("mediroute_token");
 
   if (!token) {
-    router.replace("/login");
+    handleUnauthorized();
     return;
   }
 
@@ -120,7 +153,12 @@ const token = localStorage.getItem("mediroute_token");
   const result = await response.json();
 
   if (!response.ok) {
-    if (response.status === 401 || response.status === 403) {
+    if (response.status === 401) {
+      handleUnauthorized();
+      return;
+    }
+
+    if (response.status === 403) {
       setError(result.message || "Admin access required.");
       return;
     }
@@ -148,17 +186,149 @@ const token = localStorage.getItem("mediroute_token");
   setLoading(false);
 }
 
-}, [router]);
+}, [handleUnauthorized]);
+
+// Fetch pending registration requests
+const fetchRegistrationRequests = useCallback(async () => {
+try {
+const token = localStorage.getItem("mediroute_token");
+
+  if (!token) {
+    handleUnauthorized();
+    return;
+  }
+
+  const response = await fetch(
+    `${API_URL}/admin/registration-requests`,
+    {
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      cache: "no-store",
+    }
+  );
+
+  const result = await response.json();
+
+  if (response.status === 401) {
+    handleUnauthorized();
+    return;
+  }
+
+  if (response.status === 403) {
+    throw new Error(result.message || "Admin access required.");
+  }
+
+  if (!response.ok || !result.success) {
+    throw new Error(
+      result.message || "Unable to load registration requests."
+    );
+  }
+
+  setRegistrationRequests(result.requests || []);
+  setRegistrationError("");
+} catch (err) {
+  console.error("Registration requests error:", err);
+
+  setRegistrationError(
+    err instanceof Error
+      ? err.message
+      : "Unable to load registration requests."
+  );
+} finally {
+  setRegistrationLoading(false);
+}
+
+}, [handleUnauthorized]);
+
+// Approve or reject registration
+const handleRegistrationAction = async (
+requestId: string,
+action: "approve" | "reject"
+) => {
+const actionText = action === "approve" ? "approve" : "reject";
+
+const confirmed = window.confirm(
+  `Are you sure you want to ${actionText} this registration?`
+);
+
+if (!confirmed) return;
+
+try {
+  setProcessingRequestId(requestId);
+  setRegistrationMessage("");
+  setRegistrationError("");
+
+  const token = localStorage.getItem("mediroute_token");
+
+  if (!token) {
+    handleUnauthorized();
+    return;
+  }
+
+  const response = await fetch(
+    `${API_URL}/admin/registration-requests/${requestId}/${action}`,
+    {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    }
+  );
+
+  const result = await response.json();
+
+  if (response.status === 401) {
+    handleUnauthorized();
+    return;
+  }
+
+  if (response.status === 403) {
+    throw new Error(result.message || "Admin access required.");
+  }
+
+  if (!response.ok || !result.success) {
+    throw new Error(
+      result.message || `Unable to ${actionText} registration.`
+    );
+  }
+
+  setRegistrationMessage(
+    result.message ||
+      `Registration ${
+        action === "approve" ? "approved" : "rejected"
+      } successfully.`
+  );
+
+  await fetchRegistrationRequests();
+  await fetchDashboard();
+} catch (err) {
+  console.error("Registration action error:", err);
+
+  setRegistrationError(
+    err instanceof Error
+      ? err.message
+      : "Unable to process registration."
+  );
+} finally {
+  setProcessingRequestId("");
+}
+
+};
 
 // Automatic refresh
 useEffect(() => {
 fetchDashboard();
+fetchRegistrationRequests();
 
-const interval = setInterval(fetchDashboard, 15000);
+const interval = setInterval(() => {
+  fetchDashboard();
+  fetchRegistrationRequests();
+}, 15000);
 
 return () => clearInterval(interval);
 
-}, [fetchDashboard]);
+}, [fetchDashboard, fetchRegistrationRequests]);
 
 // Logout
 const handleLogout = () => {
@@ -194,9 +364,7 @@ const confirmed = window.confirm(
   "Are you sure you want to assign this ambulance to the emergency?"
 );
 
-if (!confirmed) {
-  return;
-}
+if (!confirmed) return;
 
 try {
   setAssigningId(emergencyId);
@@ -206,7 +374,7 @@ try {
   const token = localStorage.getItem("mediroute_token");
 
   if (!token) {
-    router.replace("/login");
+    handleUnauthorized();
     return;
   }
 
@@ -225,6 +393,15 @@ try {
   );
 
   const result = await response.json();
+
+  if (response.status === 401) {
+    handleUnauthorized();
+    return;
+  }
+
+  if (response.status === 403) {
+    throw new Error(result.message || "Admin access required.");
+  }
 
   if (!response.ok || !result.success) {
     throw new Error(
@@ -434,7 +611,10 @@ MediRoute AI
         <NotificationBell />
 
         <button
-          onClick={fetchDashboard}
+          onClick={() => {
+            fetchDashboard();
+            fetchRegistrationRequests();
+          }}
           className="bg-blue-50 text-blue-700 px-4 py-2 rounded-lg hover:bg-blue-100"
         >
           ↻ Refresh
@@ -464,6 +644,142 @@ MediRoute AI
       <p className="text-xs text-gray-400 mt-2">
         Last updated: {lastUpdated} · Automatic refresh every 15 seconds
       </p>
+    </section>
+
+    {/* REGISTRATION APPROVAL */}
+    <section className="mb-10">
+      <div className="flex flex-wrap justify-between items-center gap-3 mb-4">
+        <div>
+          <h3 className="text-lg font-bold text-gray-800">
+            Registration Approval Requests
+          </h3>
+
+          <p className="text-sm text-gray-500 mt-1">
+            Review and approve Hospital Staff and Ambulance Driver accounts.
+          </p>
+        </div>
+
+        <span className="bg-orange-100 text-orange-700 px-4 py-2 rounded-full text-sm font-bold">
+          Pending: {registrationRequests.length}
+        </span>
+      </div>
+
+      {registrationMessage && (
+        <div className="bg-green-50 border border-green-200 text-green-700 p-4 rounded-xl mb-4">
+          {registrationMessage}
+        </div>
+      )}
+
+      {registrationError && (
+        <div className="bg-red-50 border border-red-200 text-red-700 p-4 rounded-xl mb-4">
+          {registrationError}
+        </div>
+      )}
+
+      <div className="bg-white rounded-2xl shadow-sm overflow-hidden">
+        {registrationLoading ? (
+          <p className="p-8 text-center text-gray-500">
+            Loading registration requests...
+          </p>
+        ) : registrationRequests.length === 0 ? (
+          <div className="p-8 text-center">
+            <p className="font-semibold text-gray-700">
+              No pending registration requests.
+            </p>
+
+            <p className="text-sm text-gray-500 mt-1">
+              New Hospital Staff and Ambulance Driver requests will appear here.
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-slate-50 text-gray-600">
+                <tr>
+                  <th className="p-4">Applicant</th>
+                  <th className="p-4">Phone</th>
+                  <th className="p-4">Email</th>
+                  <th className="p-4">Role</th>
+                  <th className="p-4">Hospital</th>
+                  <th className="p-4">Requested On</th>
+                  <th className="p-4">Actions</th>
+                </tr>
+              </thead>
+
+              <tbody>
+                {registrationRequests.map((request) => (
+                  <tr
+                    key={request.id}
+                    className="border-t hover:bg-slate-50"
+                  >
+                    <td className="p-4 font-semibold text-gray-800">
+                      {request.name}
+                    </td>
+
+                    <td className="p-4 text-gray-700">
+                      {request.phone}
+                    </td>
+
+                    <td className="p-4 text-gray-700">
+                      {request.email || "-"}
+                    </td>
+
+                    <td className="p-4">
+                      <span
+                        className={`px-3 py-1 rounded-full text-xs font-semibold ${
+                          request.role === "HOSPITAL_STAFF"
+                            ? "bg-blue-100 text-blue-700"
+                            : "bg-purple-100 text-purple-700"
+                        }`}
+                      >
+                        {request.role === "HOSPITAL_STAFF"
+                          ? "Hospital Staff"
+                          : "Ambulance Driver"}
+                      </span>
+                    </td>
+
+                    <td className="p-4 text-gray-700">
+                      {request.role === "HOSPITAL_STAFF"
+                        ? request.hospital?.name || "Not specified"
+                        : "Not applicable"}
+                    </td>
+
+                    <td className="p-4 text-gray-500 whitespace-nowrap">
+                      {new Date(request.createdAt).toLocaleString()}
+                    </td>
+
+                    <td className="p-4">
+                      <div className="flex flex-col gap-2 min-w-[110px]">
+                        <button
+                          onClick={() =>
+                            handleRegistrationAction(request.id, "approve")
+                          }
+                          disabled={processingRequestId === request.id}
+                          className="bg-green-600 hover:bg-green-700 disabled:bg-gray-300 text-white px-3 py-2 rounded-lg text-xs font-semibold"
+                        >
+                          {processingRequestId === request.id
+                            ? "Processing..."
+                            : "Approve"}
+                        </button>
+
+                        <button
+                          onClick={() =>
+                            handleRegistrationAction(request.id, "reject")
+                          }
+                          disabled={processingRequestId === request.id}
+                          className="bg-red-600 hover:bg-red-700 disabled:bg-gray-300 text-white px-3 py-2 rounded-lg text-xs font-semibold"
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </section>
 
     {/* ADMIN PUSH NOTIFICATION SETTINGS */}
@@ -902,6 +1218,17 @@ MediRoute AI
                   </td>
                 </tr>
               ))}
+
+              {data.ambulances.length === 0 && (
+                <tr>
+                  <td
+                    colSpan={5}
+                    className="p-8 text-center text-gray-500"
+                  >
+                    No ambulances registered.
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>

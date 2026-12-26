@@ -1,7 +1,8 @@
-"use client";
+﻿"use client";
 
 import { useState, FormEvent, useRef, useEffect, useCallback } from "react";
 import API_URL from "../lib/api";
+import { useRouter } from "next/navigation";
 
 interface ChatMessage {
 id: string | number;
@@ -21,10 +22,11 @@ const WELCOME_MESSAGE: ChatMessage = {
 id: "welcome",
 role: "assistant",
 content:
-"Hello! 👋 Welcome to MediRoute AI Medical Assistant.\n\nI can help you understand general health information and emergency-related guidance.\n\nHow can I help you today?",
+"Hello! Hello! Welcome to MediRoute AI Medical Assistant.\n\nI can help you understand general health information and emergency-related guidance.\n\nHow can I help you today?",
 };
 
 export default function AssistantPage() {
+const router = useRouter();
 const [messages, setMessages] = useState<ChatMessage[]>([
 WELCOME_MESSAGE,
 ]);
@@ -40,6 +42,19 @@ const [historyLoading, setHistoryLoading] = useState(true);
 const [sidebarOpen, setSidebarOpen] = useState(false);
 
 const chatEndRef = useRef<HTMLDivElement>(null);
+
+const unauthorizedHandled = useRef(false);
+
+const handleUnauthorized = useCallback(() => {
+  if (unauthorizedHandled.current) return;
+
+  unauthorizedHandled.current = true;
+
+  localStorage.removeItem("mediroute_token");
+  localStorage.removeItem("mediroute_user");
+
+  router.replace("/login");
+}, [router]);
 
 const getToken = () => {
 return localStorage.getItem("mediroute_token");
@@ -57,7 +72,7 @@ const loadConversations = useCallback(async () => {
 const token = getToken();
 
 if (!token) {
-  setError("Please login again to use AI Assistant.");
+  handleUnauthorized();
   setHistoryLoading(false);
   return;
 }
@@ -71,6 +86,11 @@ try {
       },
     }
   );
+
+  if (response.status === 401) {
+    handleUnauthorized();
+    return;
+  }
 
   const data = await response.json();
 
@@ -93,7 +113,7 @@ try {
   setHistoryLoading(false);
 }
 
-}, []);
+}, [handleUnauthorized]);
 
 // LOAD HISTORY WHEN PAGE OPENS
 useEffect(() => {
@@ -126,7 +146,7 @@ if (loading) return;
 const token = getToken();
 
 if (!token) {
-  setError("Please login again.");
+  handleUnauthorized();
   return;
 }
 
@@ -141,6 +161,11 @@ try {
       },
     }
   );
+
+  if (response.status === 401) {
+    handleUnauthorized();
+    return;
+  }
 
   const data = await response.json();
 
@@ -195,7 +220,7 @@ if (!confirmed) return;
 const token = getToken();
 
 if (!token) {
-  setError("Please login again.");
+  handleUnauthorized();
   return;
 }
 
@@ -209,6 +234,11 @@ try {
       },
     }
   );
+
+  if (response.status === 401) {
+    handleUnauthorized();
+    return;
+  }
 
   const data = await response.json();
 
@@ -246,7 +276,7 @@ if (!message || loading) return;
 const token = getToken();
 
 if (!token) {
-  setError("Please login again to use AI Assistant.");
+  handleUnauthorized();
   return;
 }
 
@@ -282,6 +312,11 @@ try {
       }),
     }
   );
+
+  if (response.status === 401) {
+    handleUnauthorized();
+    return;
+  }
 
   const data = await response.json();
 
@@ -379,7 +414,7 @@ className="mb-3 text-sm font-medium text-blue-600 hover:text-blue-800"
       onClick={() => setSidebarOpen(!sidebarOpen)}
       className="mb-4 w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-left text-sm font-semibold text-slate-700 lg:hidden"
     >
-      ☰ Chat History
+      ≡ Chat History
       <span className="ml-2 text-slate-400">
         ({conversations.length})
       </span>
@@ -408,7 +443,7 @@ className="mb-3 text-sm font-medium text-blue-600 hover:text-blue-800"
           disabled={loading}
           className="mb-4 w-full rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-left text-sm font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-50"
         >
-          ✨ Start a New Conversation
+          * Start a New Conversation
         </button>
 
         <div className="max-h-[500px] space-y-2 overflow-y-auto">
@@ -422,7 +457,7 @@ className="mb-3 text-sm font-medium text-blue-600 hover:text-blue-800"
             conversations.length === 0 && (
               <div className="py-8 text-center">
                 <div className="mb-2 text-3xl">
-                  💬
+                  Chat
                 </div>
 
                 <p className="text-sm font-medium text-slate-600">
@@ -474,7 +509,7 @@ className="mb-3 text-sm font-medium text-blue-600 hover:text-blue-800"
                   disabled={loading}
                   className="rounded-lg px-2 py-1 text-sm text-slate-400 opacity-100 transition hover:bg-red-100 hover:text-red-600 sm:opacity-0 sm:group-hover:opacity-100 disabled:opacity-30"
                 >
-                  🗑️
+                  Delete
                 </button>
               </div>
             </div>
@@ -488,11 +523,11 @@ className="mb-3 text-sm font-medium text-blue-600 hover:text-blue-800"
         <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-white p-4 sm:p-5">
           <div className="flex items-center gap-3">
             <div className="flex h-11 w-11 items-center justify-center rounded-full bg-blue-100 text-2xl">
-              🤖
+              MR
             </div>
 
             <div>
-              <h2 className="font-bold text-slate-900">
+              <h2 className="font-bold text-slCE:ate-900">
                 AI Health Assistant
               </h2>
 
@@ -514,7 +549,7 @@ className="mb-3 text-sm font-medium text-blue-600 hover:text-blue-800"
         {/* MEDICAL SAFETY NOTICE */}
         <div className="border-b border-amber-200 bg-amber-50 p-3 sm:p-4">
           <p className="text-sm font-semibold text-amber-900">
-            ⚠️ Important Medical Notice
+            NOTICE: Important Medical Notice
           </p>
 
           <p className="mt-1 text-xs leading-6 text-amber-800 sm:text-sm">
@@ -525,7 +560,7 @@ className="mb-3 text-sm font-medium text-blue-600 hover:text-blue-800"
           </p>
 
           <p className="mt-1 text-xs font-bold text-red-700 sm:text-sm">
-            🚨 For real emergencies in India, call 112 immediately.
+            EMERGENCY: For real emergencies in India, call 112 immediately.
           </p>
         </div>
 
@@ -584,7 +619,7 @@ className="mb-3 text-sm font-medium text-blue-600 hover:text-blue-800"
         {error && (
           <div className="border-t border-red-200 bg-red-50 px-5 py-3">
             <p className="text-sm text-red-700">
-              ⚠️ {error}
+              Warning: {error}
             </p>
           </div>
         )}
@@ -630,7 +665,7 @@ className="mb-3 text-sm font-medium text-blue-600 hover:text-blue-800"
             disabled={!input.trim() || loading}
             className="rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 sm:px-6"
           >
-            Send ➤
+            Send 
           </button>
         </form>
       </section>
@@ -646,3 +681,4 @@ className="mb-3 text-sm font-medium text-blue-600 hover:text-blue-800"
 
 );
 }
+
